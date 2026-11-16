@@ -1,0 +1,216 @@
+"""Daily job: expire cards past their deadline and resend a fresh one.
+
+Walk every PENDING card. If it's overdue, atomically move it to EXPIRED, then
+resend through send_card with card_version bumped by one. Going through send_card
+keeps resend on the exact same path as the first send.
+
+mark_expired only succeeds if the card is still PENDING with the matching
+card_version, so a card someone just approved or rejected won't get resent.
+
+Cycle cut-off: a card belongs to a monthly cycle (YYYY-MM) and must be decided
+within that month, because the monthly scan on the 1st loads APPROVED cards into
+the target. Once we reach the 1st of the month *after* the card's cycle, a card
+still PENDING has missed its window, so we move it to EXPIRED and stop resending
+it (no point emailing about a cycle that already loaded). Such a card stays
+EXPIRED for good -- that lingering EXPIRED is the signal that a source was never
+actioned for its whole cycle. Still manually resubmittable like any EXPIRED.
+
+Run: py src/expire_and_resend.py [--dry-run] [--now 2026-11-02T00:05:00Z]
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import re
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any, List, Optional
+
+_SRC = Path(__file__).resolve().parent
+sys.path.insert(0, str(_SRC.parent / "scripts"))
+sys.path.insert(0, str(_SRC))
+
+from _db import connect  # noqa: E402
+from approval_store import ApprovalStatusStore, RaceLostError  # noqa: E402
+from send_card import send_card  # noqa: E402
+
+_SCHEMA = os.environ.get("AZURE_SQL_SCHEMA", "approval")
+_STATUS_TABLE = f"{_SCHEMA}.approval_status"
+
+_CYCLE_RE = re.compile(r"^(\d{4})-(\d{2})$")
+
+
+_ICT = timezone(timedelta(hours=7))
+
+
+def _parse_dt(value: Any) -> datetime:
+    """Turn a datetime or ISO string into an aware Thai-time (ICT) datetime.
+
+    Values stored in the DB are naive Thai time, so anything without a tzinfo is
+    treated as ICT. Values with a tzinfo are converted to ICT before comparing.
+    """
+    if isinstance(value, datetime):
+        return value.astimezone(_ICT) if value.tzinfo is not None else value.replace(tzinfo=_ICT)
+    parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    return parsed.astimezone(_ICT) if parsed.tzinfo is not None else parsed.replace(tzinfo=_ICT)
+
+
+def _cycle_cutoff(cycle_id: str) -> Optional[datetime]:
+    """First day of the month after the card's cycle, midnight Thai time.
+
+    cycle '2026-11' -> 2026-12-01T00:00:00+07. On or after this instant a still
+    PENDING card has missed its monthly load window. Returns None when cycle_id
+    is not YYYY-MM so the caller can fall back to resend (never wrongly cut).
+    """
+    m = _CYCLE_RE.match((cycle_id or "").strip())
+    if not m:
+        return None
+    year, month = int(m.group(1)), int(m.group(2))
+    if month == 12:
+        year, month = year + 1, 1
+    else:
+        month += 1
+    return datetime(year, month, 1, 0, 0, 0, tzinfo=_ICT)
+
+
+def expire_and_resend(
+    *, now_utc: Optional[Any] = None, dry_run: bool = False,
+    expiry_hours: int = 24, source_key: Optional[str] = None,
+) -> dict:
+    """Expire overdue PENDING cards and resend each with card_version bumped.
+
+    now_utc defaults to the current time; pass it to test against a fixed clock.
+    source_key limits the run to one source; None covers every source. Returns a
+    summary with counts for checked, expired, resent, skipped, and errors.
+    """
+    now = _parse_dt(now_utc) if now_utc is not None else datetime.now(timezone(timedelta(hours=7)))
+    conn = connect()
+    expired: List[dict] = []
+    resent: List[dict] = []
+    lapsed: List[dict] = []  # ข้ามเดือนแล้ว: mark EXPIRED ค้างไว้ ไม่ resend
+    skipped_not_due: List[dict] = []
+    skipped_race: List[dict] = []
+    errors: List[dict] = []
+    try:
+        store = ApprovalStatusStore(conn, _STATUS_TABLE)
+        pending = store.list_pending(source_key=source_key)
+        scope = f" source_key={source_key}" if source_key else ""
+        print(f"พบ PENDING {len(pending)} ใบ (เวลาอ้างอิง {now.isoformat()}){scope}")
+
+        for row in pending:
+            cycle_id = row["cycle_id"]
+            request_id = row["request_id"]
+            card_version = int(row["card_version"])
+            exp_raw = row.get("expires_at")
+            key = {"cycle_id": cycle_id, "request_id": request_id,
+                   "card_version": card_version}
+
+            # ไม่มีกำหนดหมดอายุ ข้ามไป
+            if exp_raw is None:
+                skipped_not_due.append({**key, "reason": "no_expiry"})
+                continue
+
+            expires_at = _parse_dt(exp_raw)
+            if now < expires_at:
+                skipped_not_due.append({**key, "expires_at": expires_at.isoformat()})
+                continue
+
+            # หมดอายุแล้ว มาร์คเป็น EXPIRED แบบ atomic
+            moved = store.mark_expired(
+                cycle_id=cycle_id, request_id=request_id, card_version=card_version,
+            )
+            if not moved:
+                # มีคนตอบหรือ expire ไปก่อนแล้ว ไม่ต้อง resend
+                skipped_race.append({**key, "reason": "status_changed_before_expire"})
+                continue
+            expired.append(key)
+            print(f"EXPIRED: {cycle_id}/{request_id} v{card_version}")
+
+            # เส้นตัดรายเดือน: พอถึงวันที่ 1 ของเดือนถัดจาก cycle การ์ดนี้ตกรอบโหลดแล้ว
+            # -> คงสถานะ EXPIRED ค้างไว้ ไม่ resend (EXPIRED ค้าง = source ไม่ถูก action ทั้งรอบ)
+            cutoff = _cycle_cutoff(cycle_id)
+            if cutoff is not None and now >= cutoff:
+                lapsed.append({**key, "cycle_cutoff": cutoff.isoformat()})
+                print(f"LAPSED : {cycle_id}/{request_id} v{card_version} "
+                      f"(ข้ามเดือน cutoff {cutoff.isoformat()}) — ไม่ resend")
+                continue
+
+            # resend การ์ดใบใหม่ (card_version+1) ผ่าน path เดียวกับส่งครั้งแรก
+            try:
+                res = send_card(
+                    source_key=row["source_key"],
+                    routing_value=row["routing_value"],
+                    cycle_id=cycle_id,
+                    request_id=request_id,
+                    record_count=int(row.get("record_count") or 0),
+                    expiry_hours=expiry_hours,
+                    dry_run=dry_run,
+                    card_version=card_version + 1,
+                    # row เพิ่งถูก mark_expired -> EXPIRED ที่ version เดิม. เขียนทับเฉพาะถ้า
+                    # ยังอยู่ EXPIRED+version นั้น (กัน decision/resend อื่นแทรกถูกลบเงียบ)
+                    expected_card_version=card_version,
+                    expected_status="EXPIRED",
+                )
+                resent.append({
+                    "cycle_id": cycle_id, "request_id": request_id,
+                    "card_version": res.get("card_version"),
+                    "event_id": res.get("event_id"),
+                    "http_status": res.get("http_status"),
+                })
+                print(f"RESENT : {cycle_id}/{request_id} v{card_version + 1} "
+                      f"(http {res.get('http_status')})")
+            # ดัก SystemExit ด้วย เพราะ send_card ใช้ raise SystemExit ตอน config/cycle ผิด
+            # มี process อื่น resend ใบนี้แทรกก่อนในจังหวะ mark_expired -> send_card
+            # row ไม่ได้อยู่ version เดิมแล้ว ไม่เขียนทับ — race ปกติ ไม่ใช่ error
+            except RaceLostError:
+                skipped_race.append({**key, "reason": "card_resent_by_other_before_resend"})
+                print(f"SKIP (raced): {cycle_id}/{request_id} v{card_version}")
+            # ใบเดียวพังต้องไม่ทำให้ทั้ง batch ตาย — บันทึก error แล้วไปใบถัดไป
+            except (Exception, SystemExit) as exc:  # resend ล้ม แถวค้างที่ EXPIRED ต้องไปตามแก้เอง
+                errors.append({**key, "error": str(exc)})
+                print(f"ERROR resend {cycle_id}/{request_id}: {exc}", file=sys.stderr)
+
+        summary = {
+            "checked": len(pending),
+            "expired": len(expired),
+            "resent": len(resent),
+            "lapsed": len(lapsed),
+            "skipped_not_due": len(skipped_not_due),
+            "skipped_race": len(skipped_race),
+            "errors": len(errors),
+            "dry_run": dry_run,
+            "now_utc": now.isoformat(),
+            "resent_detail": resent,
+            "lapsed_detail": lapsed,
+            "error_detail": errors,
+        }
+        return summary
+    finally:
+        conn.close()
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="งานรายวัน expire + resend (Flow 4)")
+    ap.add_argument("--dry-run", action="store_true",
+                    help="ไม่ยิง Power Automate (mark EXPIRED + register_send เท่านั้น)")
+    ap.add_argument("--now", default=None,
+                    help="เวลาอ้างอิง ISO (เช่น 2026-11-02T00:05:00Z) — เริ่มต้น=ตอนนี้ UTC")
+    ap.add_argument("--expiry-hours", type=int, default=24,
+                    help="อายุการ์ดใบใหม่ที่ resend (ชม.)")
+    ap.add_argument("--source-key", default=None,
+                    help="ประมวลผลเฉพาะ source_key นี้ (เริ่มต้น=ทุก source)")
+    args = ap.parse_args()
+
+    dry = args.dry_run or os.environ.get("DRY_RUN", "").strip() == "1"
+    summary = expire_and_resend(now_utc=args.now, dry_run=dry,
+                                expiry_hours=args.expiry_hours,
+                                source_key=args.source_key)
+    import json
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

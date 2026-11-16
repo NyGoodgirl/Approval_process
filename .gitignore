@@ -1,0 +1,24 @@
+# secrets / local config — ห้าม commit
+.env
+*.env
+!.env.example
+
+# python
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# editor
+.vscode/
+.idea/
+# throwaway test/apply result artifacts (เขียนโดย test runner / _apply_sql.py)
+_*.txt
+# runtime logs / ข้อมูลจริง (มีอีเมลและ event) — ไม่ commit
+*.log
+*.jsonl
+scheduler/logs/
+# ข้อมูลภายในองค์กร
+data/*.xlsx
+# macOS
+.DS_Store

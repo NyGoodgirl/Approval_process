@@ -1,0 +1,268 @@
+"""Snapshot-on-send: clone the full (source, company) picture when a card is sent.
+
+Whatever set the approver saw is the exact set we merge on approve. The clone
+copies rows from the ODS table pointed to by source_registry.src_view into a
+header row (approval_snapshot_header) and the detail rows (approval_snapshot).
+
+The copy is a single INSERT ... SELECT under snapshot isolation, so it reads one
+point in time even if the ODS changes underneath. It trims record_name and
+record_status and casts to canonical types. Cloning the same scope twice is a
+no-op thanks to the unique constraint, and an empty source (row_count=0) is
+distinct from having no header at all.
+
+API:
+  clone_on_send(...) -> dict
+  get_header(...)     -> header dict or None
+  count_rows(...)     -> int
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import sys
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+_SRC = Path(__file__).resolve().parent
+sys.path.insert(0, str(_SRC.parent / "scripts"))
+sys.path.insert(0, str(_SRC))
+
+from _db import connect  # noqa: E402
+
+_SCHEMA = os.environ.get("AZURE_SQL_SCHEMA", "approval")
+_REG = f"[{_SCHEMA}].[source_registry]"
+_HEADER = f"[{_SCHEMA}].[approval_snapshot_header]"
+_ROWS = f"[{_SCHEMA}].[approval_snapshot]"
+
+_CYCLE_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
+# ตรวจชื่อตาราง ODS จาก config กัน injection
+_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*){0,2}$")
+
+_COLL = "COLLATE Latin1_General_100_CS_AS"
+
+
+def _t(v: Optional[str]) -> Optional[str]:
+    return v.strip() if isinstance(v, str) else v
+
+
+def _is_unique_violation(exc: Exception) -> bool:
+    """Whether the exception is a SQL Server unique/PK violation (2627 or 2601)."""
+    text = str(exc)
+    return "2627" in text or "2601" in text
+
+
+def _q(name: str) -> str:
+    """Quote a table identifier that came from config, safely."""
+    if not _IDENT_RE.fullmatch(name or ""):
+        raise ValueError(f"unsafe identifier from config: {name!r}")
+    return ".".join(f"[{p}]" for p in name.split("."))
+
+
+def _get_src_table(cur, source_key: str) -> Optional[str]:
+    """The ODS table that src_view points to, or None if there is no active config."""
+    cur.execute(
+        f"SELECT src_view FROM {_REG} WHERE source_key = ? AND active = 1", source_key)
+    r = cur.fetchone()
+    if r is None or not r[0]:
+        return None
+    return r[0].strip()
+
+
+def _set_snapshot_isolation(conn) -> None:
+    """Turn on snapshot isolation before any transaction starts.
+
+    SQL Server rejects the switch once a transaction is open, so we set it while
+    autocommit is on and let the caller open the transaction afterward. If the DB
+    does not allow snapshot isolation we fail loudly rather than quietly fall back.
+    """
+    conn.autocommit = True
+    cur = conn.cursor()
+    try:
+        cur.execute("SET TRANSACTION ISOLATION LEVEL SNAPSHOT")
+    except Exception as e:
+        raise RuntimeError(
+            "SNAPSHOT isolation ใช้ไม่ได้ — ต้องเปิด ALLOW_SNAPSHOT_ISOLATION บน DB ก่อน "
+            f"(clone ปลอดภัยไม่ได้ถ้าไม่มี snapshot isolation): {type(e).__name__}: {e}"
+        ) from e
+
+
+def get_header(source_key: str, company: str, cycle: str, card_version: int,
+               conn: Any = None) -> Optional[Dict[str, Any]]:
+    """Return the header for a scope, or None when there is no snapshot."""
+    own = conn is None
+    if own:
+        conn = connect()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            f"SELECT snapshot_header_id, row_count, request_id, captured_at "
+            f"FROM {_HEADER} WHERE cycle_id = ? AND source_key = ? {_COLL} "
+            f"AND company_code = ? {_COLL} AND card_version = ?",
+            cycle, _t(source_key), _t(company), int(card_version))
+        r = cur.fetchone()
+        if r is None:
+            return None
+        return {"snapshot_header_id": r[0], "row_count": r[1],
+                "request_id": r[2], "captured_at": r[3]}
+    finally:
+        if own:
+            conn.close()
+
+
+def count_rows(snapshot_header_id: int, conn: Any = None) -> int:
+    """Count the actual rows of a snapshot, to cross-check header.row_count."""
+    own = conn is None
+    if own:
+        conn = connect()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            f"SELECT COUNT(*) FROM {_ROWS} WHERE snapshot_header_id = ?",
+            int(snapshot_header_id))
+        return int(cur.fetchone()[0])
+    finally:
+        if own:
+            conn.close()
+
+
+def summary_by_status(source_key: str, company: str, cycle: str, card_version: int,
+                      conn: Any = None) -> Dict[str, int]:
+    """Count records by status from the snapshot, for display on the card.
+
+    Reads the snapshot, not live ODS, so it stays consistent with record_count.
+    Returns {status: count}, or {} when there is no snapshot.
+    """
+    own = conn is None
+    if own:
+        conn = connect()
+    try:
+        cur = conn.cursor()
+        cur.execute(
+            f"SELECT COALESCE(record_status, N'(NULL)') AS st, COUNT(*) AS n "
+            f"FROM {_ROWS} WHERE cycle_id = ? AND source_key = ? {_COLL} "
+            f"AND company_code = ? {_COLL} AND card_version = ? "
+            f"GROUP BY record_status",
+            cycle, _t(source_key), _t(company), int(card_version))
+        return {str(r[0]): int(r[1]) for r in cur.fetchall()}
+    finally:
+        if own:
+            conn.close()
+
+
+def clone_on_send(*, source_key: str, company: str, cycle: str,
+                  request_id: str, card_version: int) -> Dict[str, Any]:
+    """Clone the full (source, company) picture now into the snapshot header and rows.
+
+    Header insert and the INSERT ... SELECT run in one transaction under snapshot
+    isolation. If the scope already has a header it is a no-op and returns the
+    existing snapshot. status is CLONED for a fresh copy, ALREADY_EXISTS otherwise.
+    """
+    if not _CYCLE_RE.fullmatch(cycle):
+        raise SystemExit("cycle ต้องเป็น YYYY-MM (01-12)")
+    source_key, company = _t(source_key), _t(company)
+    request_id = _t(request_id)
+    card_version = int(card_version)
+
+    conn = connect()
+    conn.autocommit = True
+    try:
+        cur = conn.cursor()
+
+        # เช็คของเดิมและอ่าน config ในโหมด autocommit ก่อนเปิด txn
+        existing = get_header(source_key, company, cycle, card_version, conn=conn)
+        if existing is not None:
+            return {"status": "ALREADY_EXISTS", "source_key": source_key,
+                    "company": company, "cycle": cycle, "card_version": card_version,
+                    "snapshot_header_id": existing["snapshot_header_id"],
+                    "row_count": existing["row_count"]}
+
+        src_table = _get_src_table(cur, source_key)
+        if src_table is None:
+            raise SystemExit(
+                f"ไม่พบ src_view (ตาราง ODS) ของ source_key={source_key} ใน source_registry "
+                f"(seed config ก่อน)")
+        src_q = _q(src_table)
+
+        # ตั้ง snapshot isolation ก่อนแล้วค่อยเปิด txn
+        _set_snapshot_isolation(conn)
+        conn.autocommit = False  # เริ่ม txn ใต้ snapshot isolation
+
+        try:
+            # ใส่ header ก่อน ตั้ง row_count=0 ไว้ แล้วค่อยอัปเดตหลังนับจริง
+            cur.execute(
+                f"INSERT INTO {_HEADER} "
+                "(cycle_id, source_key, company_code, card_version, request_id, row_count) "
+                "OUTPUT inserted.snapshot_header_id "
+                "VALUES (?, ?, ?, ?, ?, 0)",
+                cycle, source_key, company, card_version, request_id)
+            header_id = int(cur.fetchone()[0])
+
+            # คัดลอก rows ด้วย statement เดียว trim ชื่อ/สถานะ และ cast ชนิดให้ตรง
+            # ดึงทั้ง company เพราะต้องใช้ตรวจ record ที่ถูกลบ
+            cur.execute(
+                f"INSERT INTO {_ROWS} "
+                "(snapshot_header_id, cycle_id, source_key, company_code, card_version, "
+                " business_key, record_name, record_status, effective_date, "
+                " attributes_json, source_as_of) "
+                "SELECT ?, ?, ?, ?, ?, "
+                "       CAST(s.business_key AS NVARCHAR(128)), "
+                "       CAST(LTRIM(RTRIM(s.record_name)) AS NVARCHAR(256)), "
+                "       CAST(LTRIM(RTRIM(s.record_status)) AS NVARCHAR(64)), "
+                "       CAST(s.effective_date AS DATE), "
+                "       s.attributes_json, "
+                "       CAST(s.source_as_of AS DATETIME2(3)) "
+                f"FROM {src_q} s WHERE s.company_code = ?",
+                header_id, cycle, source_key, company, card_version, company)
+            row_count = cur.rowcount if cur.rowcount is not None and cur.rowcount >= 0 else 0
+
+            # อัปเดต row_count จริงใน header ภายใน txn เดียวกัน
+            cur.execute(
+                f"UPDATE {_HEADER} SET row_count = ? WHERE snapshot_header_id = ?",
+                int(row_count), header_id)
+
+            conn.commit()
+        except Exception as e:
+            conn.rollback()
+            # ถ้าอีกเธรด clone scope เดียวกันชนะไปก่อน ให้ถือเป็น no-op แล้วใช้ภาพเดิม
+            if _is_unique_violation(e):
+                existing = get_header(source_key, company, cycle, card_version, conn=conn)
+                if existing is not None:
+                    return {"status": "ALREADY_EXISTS", "source_key": source_key,
+                            "company": company, "cycle": cycle, "card_version": card_version,
+                            "snapshot_header_id": existing["snapshot_header_id"],
+                            "row_count": existing["row_count"]}
+            raise
+
+        return {"status": "CLONED", "source_key": source_key, "company": company,
+                "cycle": cycle, "card_version": card_version,
+                "snapshot_header_id": header_id, "row_count": int(row_count)}
+    except Exception:
+        try:
+            if not conn.autocommit:
+                conn.rollback()
+        except Exception:
+            pass
+        raise
+    finally:
+        conn.close()
+
+
+def main() -> int:
+    import argparse
+    import json
+    ap = argparse.ArgumentParser(description="Clone ภาพ ODS ตอนส่งการ์ด (snapshot-on-send)")
+    ap.add_argument("--source-key", required=True)
+    ap.add_argument("--company", required=True, help="routing_value (รหัสบริษัท)")
+    ap.add_argument("--cycle", required=True, help="cycle_id เช่น 2027-01")
+    ap.add_argument("--request-id", required=True)
+    ap.add_argument("--card-version", type=int, default=1)
+    a = ap.parse_args()
+    r = clone_on_send(source_key=a.source_key, company=a.company, cycle=a.cycle,
+                      request_id=a.request_id, card_version=a.card_version)
+    print(json.dumps(r, ensure_ascii=False, indent=2, default=str))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
