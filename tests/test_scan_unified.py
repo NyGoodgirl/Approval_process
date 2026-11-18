@@ -58,7 +58,7 @@ def _cleanup(conn):
         nm = f"NON_SAP_2096{mm:02d}"
         cur.execute(f"IF OBJECT_ID('[dbo].[{nm}]') IS NOT NULL DROP TABLE [dbo].[{nm}]")
         cur.execute(f"IF OBJECT_ID('[dbo].[{nm}__tmp]') IS NOT NULL DROP TABLE [dbo].[{nm}__tmp]")
-    cur.execute("DELETE FROM dbo.non_sap_target WHERE source_key IN (?, ?, ?)", SB, SC, SX)
+    cur.execute("DELETE FROM dbo.non_sap_target_old7 WHERE source_key IN (?, ?, ?)", SB, SC, SX)
     # snapshot ที่ _approve สร้าง (header + rows) ของ source ทดสอบ
     cur.execute("DELETE r FROM approval.approval_snapshot r "
                 "JOIN approval.approval_snapshot_header h ON h.snapshot_header_id=r.snapshot_header_id "
@@ -101,7 +101,7 @@ def _setup(conn):
     for sk, rv in ((SB, ZB), (SC, ZC), (SX, ZX)):
         cur.execute("INSERT INTO approval.routing_rule "
                     "(source_key, routing_value, approver_upn, target_table, active) "
-                    "VALUES (?, ?, 'a@x', 'dbo.non_sap_target', 1)", sk, rv)
+                    "VALUES (?, ?, 'a@x', 'dbo.non_sap_target_old7', 1)", sk, rv)
     # source data (canonical ODS)
     for bk, name, status, region in (("V1", "Acme", "Active", "APAC"), ("V2", "Beta", "Active", None)):
         attrs = '{"region":"%s"}' % region if region else "{}"
@@ -162,14 +162,14 @@ def _load_status(conn, cycle, req):
 def _target_batch_keys(conn, source_key, company):
     """batch key ที่ใช้จริงอยู่ใน non_sap_target (approval_status.load_batch_key ถูกถอดแล้ว)."""
     cur = conn.cursor()
-    cur.execute("SELECT DISTINCT load_batch_key FROM dbo.non_sap_target "
+    cur.execute("SELECT DISTINCT load_batch_key FROM dbo.non_sap_target_old7 "
                 "WHERE source_key = ? AND company_code = ? AND is_active = 1", source_key, company)
     return {r[0] for r in cur.fetchall()}
 
 
 def _active(conn, source_key, company):
     cur = conn.cursor()
-    cur.execute("SELECT COUNT(*) FROM dbo.non_sap_target WHERE source_key = ? AND company_code = ? "
+    cur.execute("SELECT COUNT(*) FROM dbo.non_sap_target_old7 WHERE source_key = ? AND company_code = ? "
                 "AND is_active = 1 AND row_state = 'ACTIVE'", source_key, company)
     return cur.fetchone()[0]
 

@@ -60,7 +60,7 @@ def _check(n, c, d=""): _ok(n) if c else _fail(n, d)
 
 def _cleanup(conn):
     cur = conn.cursor()
-    cur.execute("DELETE FROM dbo.non_sap_target WHERE source_key=? AND company_code=?", SB, CO)
+    cur.execute("DELETE FROM dbo.non_sap_target_old7 WHERE source_key=? AND company_code=?", SB, CO)
     cur.execute("DELETE r FROM approval.approval_snapshot r "
                 "JOIN approval.approval_snapshot_header h ON h.snapshot_header_id=r.snapshot_header_id "
                 "WHERE h.source_key=? AND h.company_code=?", SB, CO)
@@ -95,7 +95,7 @@ def _setup(conn):
     cur.execute(
         "INSERT INTO approval.routing_rule "
         "(source_key, routing_value, approver_upn, target_table, active) "
-        "VALUES (?, ?, 'a@x.com', 'dbo.non_sap_target', 1)", SB, CO)
+        "VALUES (?, ?, 'a@x.com', 'dbo.non_sap_target_old7', 1)", SB, CO)
     conn.commit()
 
 
@@ -136,7 +136,7 @@ def _set_approved(conn, cycle, req, cv):
 def _active(conn):
     cur = conn.cursor()
     cur.execute(
-        "SELECT business_key, record_status FROM dbo.non_sap_target "
+        "SELECT business_key, record_status FROM dbo.non_sap_target_old7 "
         "WHERE source_key=? AND company_code=? AND is_active=1 AND row_state='ACTIVE' "
         "ORDER BY business_key", SB, CO)
     return {r[0]: r[1] for r in cur.fetchall()}
@@ -146,7 +146,7 @@ def _active_all(conn):
     """รวมทั้ง ACTIVE + DELETED ที่ is_active=1 (ดู delete detection)."""
     cur = conn.cursor()
     cur.execute(
-        "SELECT business_key, row_state FROM dbo.non_sap_target "
+        "SELECT business_key, row_state FROM dbo.non_sap_target_old7 "
         "WHERE source_key=? AND company_code=? AND is_active=1 ORDER BY business_key", SB, CO)
     return {r[0]: r[1] for r in cur.fetchall()}
 
@@ -154,7 +154,7 @@ def _active_all(conn):
 def _reset_scope(conn):
     """ล้าง target+snapshot+status ของ scope (เริ่มเคสใหม่สด)."""
     cur = conn.cursor()
-    cur.execute("DELETE FROM dbo.non_sap_target WHERE source_key=? AND company_code=?", SB, CO)
+    cur.execute("DELETE FROM dbo.non_sap_target_old7 WHERE source_key=? AND company_code=?", SB, CO)
     cur.execute("DELETE r FROM approval.approval_snapshot r "
                 "JOIN approval.approval_snapshot_header h ON h.snapshot_header_id=r.snapshot_header_id "
                 "WHERE h.source_key=? AND h.company_code=?", SB, CO)
@@ -323,7 +323,7 @@ def main():
         CO_Q = "O'B"  # company มี quote
         cyc = "2096-11"; req = "SNAPT-15"
         cur.execute("INSERT INTO approval.routing_rule (source_key, routing_value, approver_upn, target_table, active) "
-                    "VALUES (?, ?, 'a@x.com', 'dbo.non_sap_target', 1)", SB, CO_Q)
+                    "VALUES (?, ?, 'a@x.com', 'dbo.non_sap_target_old7', 1)", SB, CO_Q)
         cur.execute("INSERT INTO dbo.ods_source_b (company_code, business_key, record_name, record_status, effective_date, attributes_json, source_as_of) "
                     "VALUES (?, 'E01', 'Quote Company', 'Active', '2096-01-01', NULL, NULL)", CO_Q)
         conn.commit()
@@ -333,13 +333,13 @@ def main():
                         "VALUES (?, ?, 'NON_SAP', 'APPROVED', 1, ?, ?, DATEADD(HOUR, 7, SYSUTCDATETIME()), DATEADD(HOUR, 7, SYSUTCDATETIME()))", cyc, req, SB, CO_Q)
             conn.commit()
             r = ul.merge_one(SB, CO_Q, cyc, request_id=req, card_version=1)
-            cur.execute("SELECT COUNT(*) FROM dbo.non_sap_target WHERE source_key=? AND company_code=? AND is_active=1", SB, CO_Q)
+            cur.execute("SELECT COUNT(*) FROM dbo.non_sap_target_old7 WHERE source_key=? AND company_code=? AND is_active=1", SB, CO_Q)
             cnt = cur.fetchone()[0]
             _check("15_company_quote (clone+merge ปลอดภัย)",
                    snap15["row_count"] == 1 and r.get("result") == "LOADED" and cnt == 1,
                    f"snap={snap15['row_count']} r={r.get('result')} tgt={cnt}")
         finally:
-            cur.execute("DELETE FROM dbo.non_sap_target WHERE source_key=? AND company_code=?", SB, CO_Q)
+            cur.execute("DELETE FROM dbo.non_sap_target_old7 WHERE source_key=? AND company_code=?", SB, CO_Q)
             cur.execute("DELETE r FROM approval.approval_snapshot r JOIN approval.approval_snapshot_header h ON h.snapshot_header_id=r.snapshot_header_id WHERE h.source_key=? AND h.company_code=?", SB, CO_Q)
             cur.execute("DELETE FROM approval.approval_snapshot_header WHERE source_key=? AND company_code=?", SB, CO_Q)
             cur.execute("DELETE FROM approval.approval_status WHERE request_id=?", req)

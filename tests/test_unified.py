@@ -87,7 +87,7 @@ def _cleanup(conn):
             nm = f"NON_SAP_{yr}{mm:02d}"
             cur.execute(f"IF OBJECT_ID('[dbo].[{nm}]') IS NOT NULL DROP TABLE [dbo].[{nm}]")
             cur.execute(f"IF OBJECT_ID('[dbo].[{nm}__tmp]') IS NOT NULL DROP TABLE [dbo].[{nm}__tmp]")
-    cur.execute("DELETE FROM dbo.non_sap_target WHERE source_key IN (?, ?)", SB, SC)
+    cur.execute("DELETE FROM dbo.non_sap_target_old7 WHERE source_key IN (?, ?)", SB, SC)
     # snapshot ที่ _merge สร้าง (header + rows) ของ source ทดสอบ
     cur.execute("DELETE r FROM approval.approval_snapshot r "
                 "JOIN approval.approval_snapshot_header h ON h.snapshot_header_id=r.snapshot_header_id "
@@ -131,11 +131,11 @@ def _setup_config(conn):
     cur.execute(
         "INSERT INTO approval.routing_rule "
         "(source_key, routing_value, approver_upn, target_table, active) "
-        "VALUES (?, ?, 'a@x.com', 'dbo.non_sap_target', 1)", SB, BX)
+        "VALUES (?, ?, 'a@x.com', 'dbo.non_sap_target_old7', 1)", SB, BX)
     cur.execute(
         "INSERT INTO approval.routing_rule "
         "(source_key, routing_value, approver_upn, target_table, active) "
-        "VALUES (?, ?, 'a@x.com', 'dbo.non_sap_target', 1)", SC, CX)
+        "VALUES (?, ?, 'a@x.com', 'dbo.non_sap_target_old7', 1)", SC, CX)
     conn.commit()
 
 
@@ -190,7 +190,7 @@ def _active(conn, source_key, company):
     cur = conn.cursor()
     cur.execute(
         "SELECT business_key, record_name, record_status, attributes_json, row_hash "
-        "FROM dbo.non_sap_target WHERE source_key = ? AND company_code = ? "
+        "FROM dbo.non_sap_target_old7 WHERE source_key = ? AND company_code = ? "
         "AND is_active = 1 AND row_state = 'ACTIVE' ORDER BY business_key",
         source_key, company)
     return cur.fetchall()
@@ -200,7 +200,7 @@ def _rows(conn, source_key, company):
     """ทุกแถว (รวม inactive) -> (business_key, is_active, row_state)."""
     cur = conn.cursor()
     cur.execute(
-        "SELECT business_key, is_active, row_state FROM dbo.non_sap_target "
+        "SELECT business_key, is_active, row_state FROM dbo.non_sap_target_old7 "
         "WHERE source_key = ? AND company_code = ? ORDER BY business_key, row_sk",
         source_key, company)
     return cur.fetchall()
@@ -381,12 +381,12 @@ def _run(conn):
     # 13) close_never_loaded: ทำ pair ใหม่ที่ไม่เคยโหลด -> ปิดได้ผ่าน IS NULL
     cur.execute("INSERT INTO approval.routing_rule "
                 "(source_key, routing_value, approver_upn, target_table, active, closed_from_cycle) "
-                "VALUES (?, 'BNEW', 'a@x.com', 'dbo.non_sap_target', 1, '2098-09')", SB)
+                "VALUES (?, 'BNEW', 'a@x.com', 'dbo.non_sap_target_old7', 1, '2098-09')", SB)
     conn.commit()
     rnl = ul.merge_one(SB, "BNEW", "2098-09", is_closing_run=True)
     _check("close_never_loaded", rnl["result"] == "CLOSED", f"(r={rnl})")
     cur.execute("DELETE FROM approval.routing_rule WHERE source_key = ? AND routing_value = 'BNEW'", SB)
-    cur.execute("DELETE FROM dbo.non_sap_target WHERE source_key = ? AND company_code = 'BNEW'", SB)
+    cur.execute("DELETE FROM dbo.non_sap_target_old7 WHERE source_key = ? AND company_code = 'BNEW'", SB)
     cur.execute("DELETE FROM [ops].[source_load_status] WHERE source_key = ? AND company_code = 'BNEW'", SB)
     conn.commit()
 

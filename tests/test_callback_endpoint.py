@@ -10,7 +10,7 @@
   6. auth_token       : ไม่มี/ผิด Bearer -> 401
 
 รัน: py tests/test_callback_endpoint.py
-ใช้ cycle_id ขึ้นต้น cbtest — cleanup ท้ายสุด. ต้อง seed config (HR_POSITION/1000) ไว้ก่อน.
+ใช้ cycle_id ขึ้นต้น cbtest และ source __CBTEST_SRC ที่เทสสร้างเอง — cleanup ท้ายสุด (ไม่พึ่ง config จริงใน DB).
 """
 
 from __future__ import annotations
@@ -64,30 +64,36 @@ def _cleanup(conn):
 TEST_APPROVER_UPN = "approver@example.com"
 
 
-def _seed_routing(conn):
-    """ตั้ง routing_rule HR_POSITION/1000 ให้ approver = TEST_APPROVER_UPN, object_id ว่าง.
+# source + rule ของเทสเอง (ไม่แตะ source จริง): สร้างก่อนรัน ลบทิ้งตอนจบ
+_SRC, _CO = "__CBTEST_SRC", "1000"
 
-    คืน dict ของค่าเดิม (ไว้ restore). ต้องมี source_registry + routing_rule อยู่แล้ว
-    (seed_config.py) — เราแค่ override 2 คอลัมน์ชั่วคราว.
+
+def _drop_test_config(cur):
+    cur.execute("DELETE FROM [approval].[routing_rule] WHERE source_key = ?", _SRC)
+    cur.execute("DELETE FROM [approval].[source_registry] WHERE source_key = ?", _SRC)
+
+
+def _seed_routing(conn):
+    """สร้าง source_registry + routing_rule ของเทส (approver = TEST_APPROVER_UPN, object_id ว่าง).
+
+    ใช้ source_key ของเทสเอง จึงไม่พึ่งและไม่แก้ rule ของ source จริงใน DB.
     """
     cur = conn.cursor()
-    cur.execute("SELECT approver_upn, approver_object_id FROM [approval].[routing_rule] "
-                "WHERE source_key='HR_POSITION' AND routing_value='1000'")
-    row = cur.fetchone()
-    prev = {"approver_upn": row[0], "approver_object_id": row[1]} if row else None
-    cur.execute("UPDATE [approval].[routing_rule] SET approver_upn=?, approver_object_id=NULL "
-                "WHERE source_key='HR_POSITION' AND routing_value='1000'", TEST_APPROVER_UPN)
+    _drop_test_config(cur)
+    cur.execute("INSERT INTO [approval].[source_registry] (source_key, source_system, source_table, "
+                "routing_col, id_col, approval_type, active) "
+                "VALUES (?, 'NON_SAP', 'dbo.x', 'company_code', 'id', 'HR', 1)", _SRC)
+    cur.execute("INSERT INTO [approval].[routing_rule] (source_key, routing_value, approver_upn, "
+                "approver_object_id, target_table, active) VALUES (?, ?, ?, NULL, 'dbo.x', 1)",
+                _SRC, _CO, TEST_APPROVER_UPN)
     conn.commit()
-    return prev
+    return None
 
 
 def _restore_routing(conn, prev):
-    if prev is None:
-        return
+    """ลบ source + rule ของเทสทิ้ง (prev ไม่ใช้แล้ว เก็บ signature เดิมไว้)."""
     cur = conn.cursor()
-    cur.execute("UPDATE [approval].[routing_rule] SET approver_upn=?, approver_object_id=? "
-                "WHERE source_key='HR_POSITION' AND routing_value='1000'",
-                prev["approver_upn"], prev["approver_object_id"])
+    _drop_test_config(cur)
     conn.commit()
 
 
@@ -97,8 +103,8 @@ def _seed_pending(store, cycle, req="R1", cv=1, expires_in_h=24):
         cycle_id=cycle, request_id=req, source_system="NON_SAP", event_id=f"e-{cv}",
         card_version=cv, notified_at=_iso(now),
         expires_at=_iso(now + timedelta(hours=expires_in_h)),
-        record_count=5, target_table="dbo.hr_position_scd2",
-        source_key="HR_POSITION", routing_value="1000",
+        record_count=5, target_table="dbo.x",
+        source_key=_SRC, routing_value=_CO,
     )
 
 

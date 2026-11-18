@@ -1,4 +1,4 @@
-"""ทดสอบการแยกปลายทาง SAP / NON_SAP (dbo.sap_target vs dbo.non_sap_target).
+"""ทดสอบการแยกปลายทาง SAP / NON_SAP (dbo.sap_target_old7 vs dbo.non_sap_target_old7).
 
 ใช้ source สังเคราะห์ 3 ตัว ครอบ 3 วิธีกำหนดระบบของบริษัท:
   N  registry=NON_SAP, rule ไม่ตั้ง           -> non_sap_target
@@ -54,7 +54,7 @@ def _cleanup(conn):
             nm = f"{prefix}_2095{mm:02d}"
             cur.execute(f"IF OBJECT_ID('[dbo].[{nm}]') IS NOT NULL DROP TABLE [dbo].[{nm}]")
             cur.execute(f"IF OBJECT_ID('[dbo].[{nm}__tmp]') IS NOT NULL DROP TABLE [dbo].[{nm}__tmp]")
-    for tbl in ("dbo.non_sap_target", "dbo.sap_target"):
+    for tbl in ("dbo.non_sap_target_old7", "dbo.sap_target_old7"):
         cur.execute(f"DELETE FROM {tbl} WHERE source_key IN (?, ?, ?)", *_KEYS)
     cur.execute("DELETE r FROM approval.approval_snapshot r "
                 "JOIN approval.approval_snapshot_header h ON h.snapshot_header_id = r.snapshot_header_id "
@@ -89,9 +89,9 @@ def _setup(conn):
             " src_view, expected_refresh_days, grace_days) "
             "VALUES (?, ?, 'dbo.x', 'company_code', 'business_key', 'HR', 1, ?, 30, 0)", sk, system, view)
     # (source, company, rule.source_system, target_table)
-    for sk, rv, rule_sys, target in ((SN, ZN, None, "dbo.non_sap_target"),
-                                     (SS_, ZS, "SAP", "dbo.sap_target"),
-                                     (SR, ZR, None, "dbo.sap_target")):
+    for sk, rv, rule_sys, target in ((SN, ZN, None, "dbo.non_sap_target_old7"),
+                                     (SS_, ZS, "SAP", "dbo.sap_target_old7"),
+                                     (SR, ZR, None, "dbo.sap_target_old7")):
         cur.execute("INSERT INTO approval.routing_rule "
                     "(source_key, routing_value, approver_upn, target_table, source_system, active) "
                     "VALUES (?, ?, 'a@x', ?, ?, 1)", sk, rv, target, rule_sys)
@@ -162,20 +162,20 @@ def main() -> int:
         _check("all_loaded", results == {SN: "LOADED", SS_: "LOADED", SR: "LOADED"}, f"({results})")
 
         # 1) ถูกเส้นทาง + source_system ตรง
-        n_in_ns, s_in_sap, r_in_sap = (_count(conn, "dbo.non_sap_target", SN),
-                                       _count(conn, "dbo.sap_target", SS_),
-                                       _count(conn, "dbo.sap_target", SR))
+        n_in_ns, s_in_sap, r_in_sap = (_count(conn, "dbo.non_sap_target_old7", SN),
+                                       _count(conn, "dbo.sap_target_old7", SS_),
+                                       _count(conn, "dbo.sap_target_old7", SR))
         _check("routed_by_system", (n_in_ns, s_in_sap, r_in_sap) == (2, 3, 2),
                f"(N->non_sap={n_in_ns}, S->sap={s_in_sap}, R->sap={r_in_sap})")
         _check("system_column_matches",
-               _systems_in(conn, "dbo.non_sap_target", SN) == {"NON_SAP"}
-               and _systems_in(conn, "dbo.sap_target", SS_) == {"SAP"}
-               and _systems_in(conn, "dbo.sap_target", SR) == {"SAP"})
+               _systems_in(conn, "dbo.non_sap_target_old7", SN) == {"NON_SAP"}
+               and _systems_in(conn, "dbo.sap_target_old7", SS_) == {"SAP"}
+               and _systems_in(conn, "dbo.sap_target_old7", SR) == {"SAP"})
 
         # 2) ไม่ปนข้ามตาราง
-        cross = (_count(conn, "dbo.sap_target", SN, False),
-                 _count(conn, "dbo.non_sap_target", SS_, False),
-                 _count(conn, "dbo.non_sap_target", SR, False))
+        cross = (_count(conn, "dbo.sap_target_old7", SN, False),
+                 _count(conn, "dbo.non_sap_target_old7", SS_, False),
+                 _count(conn, "dbo.non_sap_target_old7", SR, False))
         _check("no_cross", cross == (0, 0, 0), f"(N in sap, S in non_sap, R in non_sap = {cross})")
 
         # 3) snapshot แยกกัน ตรงกับตารางของตัวเอง
@@ -194,16 +194,16 @@ def main() -> int:
             sap_keys = {r[0] for r in cur.fetchall()}
             _check("snapshots_separate",
                    ns_keys == {SN} and sap_keys == {SS_, SR}
-                   and ns_rows == _count(conn, "dbo.non_sap_target")
-                   and sap_rows == _count(conn, "dbo.sap_target", None, True),
+                   and ns_rows == _count(conn, "dbo.non_sap_target_old7")
+                   and sap_rows == _count(conn, "dbo.sap_target_old7", None, True),
                    f"(NON_SAP keys={ns_keys} rows={ns_rows}; SAP keys={sap_keys} rows={sap_rows})")
 
         # 4) รันซ้ำไม่เพิ่มแถว
-        before = (_count(conn, "dbo.non_sap_target", SN, False), _count(conn, "dbo.sap_target", SS_, False),
-                  _count(conn, "dbo.sap_target", SR, False))
+        before = (_count(conn, "dbo.non_sap_target_old7", SN, False), _count(conn, "dbo.sap_target_old7", SS_, False),
+                  _count(conn, "dbo.sap_target_old7", SR, False))
         r1b = su.scan_unified(C1, do_snapshot=False)
-        after = (_count(conn, "dbo.non_sap_target", SN, False), _count(conn, "dbo.sap_target", SS_, False),
-                 _count(conn, "dbo.sap_target", SR, False))
+        after = (_count(conn, "dbo.non_sap_target_old7", SN, False), _count(conn, "dbo.sap_target_old7", SS_, False),
+                 _count(conn, "dbo.sap_target_old7", SR, False))
         _check("idempotent_rerun", r1b["scanned"] == 0 and before == after, f"(scanned={r1b['scanned']}, {before}->{after})")
 
         # 5) การลบถูกติดตามในตารางของระบบนั้น
@@ -211,10 +211,10 @@ def main() -> int:
         conn.commit()
         _approve(conn, C2, "zzsp-s2", SS_, ZS, "SAP")
         su.scan_unified(C2, do_snapshot=False)
-        cur.execute("SELECT COUNT(*) FROM dbo.sap_target WHERE source_key = ? AND business_key = 'C3' "
+        cur.execute("SELECT COUNT(*) FROM dbo.sap_target_old7 WHERE source_key = ? AND business_key = 'C3' "
                     "AND is_active = 1 AND row_state = 'DELETED' AND source_system = 'SAP'", SS_)
         deleted_in_sap = cur.fetchone()[0]
-        cur.execute("SELECT COUNT(*) FROM dbo.non_sap_target WHERE source_key = ? AND row_state = 'DELETED'", SS_)
+        cur.execute("SELECT COUNT(*) FROM dbo.non_sap_target_old7 WHERE source_key = ? AND row_state = 'DELETED'", SS_)
         deleted_in_nonsap = cur.fetchone()[0]
         _check("delete_tracked_in_sap", deleted_in_sap == 1 and deleted_in_nonsap == 0,
                f"(DELETED in sap={deleted_in_sap}, in non_sap={deleted_in_nonsap})")
@@ -224,16 +224,16 @@ def main() -> int:
             ts.normalize("XYZ"); raised = False
         except ValueError:
             raised = True
-        pre = (_count(conn, "dbo.non_sap_target", None, False), _count(conn, "dbo.sap_target", None, False))
+        pre = (_count(conn, "dbo.non_sap_target_old7", None, False), _count(conn, "dbo.sap_target_old7", None, False))
         bad = ul.merge_one(SN, ZN, C2, request_id="zzsp-bad", card_version=1, source_system="XYZ")
-        post = (_count(conn, "dbo.non_sap_target", None, False), _count(conn, "dbo.sap_target", None, False))
+        post = (_count(conn, "dbo.non_sap_target_old7", None, False), _count(conn, "dbo.sap_target_old7", None, False))
         _check("bad_system_rejected", raised and bad.get("result") == "FAILED_EXCEPTION" and pre == post,
                f"(raised={raised}, result={bad.get('result')}, {pre}->{post})")
 
         # 7) sap_target รับเฉพาะ source_system = 'SAP'
         try:
             cur.execute(
-                "INSERT INTO dbo.sap_target (source_key, company_code, business_key, row_hash, valid_from, "
+                "INSERT INTO dbo.sap_target_old7 (source_key, company_code, business_key, row_hash, valid_from, "
                 "is_active, row_state, source_system, cycle_id, request_id, load_batch_key, loaded_at) "
                 "VALUES (?, ?, 'X', 0x00, DATEADD(HOUR, 7, SYSUTCDATETIME()), 0, 'ACTIVE', 'NON_SAP', ?, 'zzsp-x', "
                 "'zzsp-x', DATEADD(HOUR, 7, SYSUTCDATETIME()))", SS_, ZS, C1)

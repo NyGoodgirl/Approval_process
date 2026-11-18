@@ -24,6 +24,7 @@ TESTS = [
     "test_scan_unified.py",
     "test_approval_snapshot.py",
     "test_sap_split.py",
+    "test_source_discovery.py",   # หา source จากบริษัทใน hr + ลงทะเบียนอัตโนมัติ (อ่านอย่างเดียว)
 ]
 
 _lines = []

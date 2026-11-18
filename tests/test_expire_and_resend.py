@@ -38,7 +38,7 @@ from expire_and_resend import expire_and_resend  # noqa: E402
 _TABLE = "approval.approval_status"
 _SRC_KEY = "ZZT_SRC"
 _ROUTING = "1000"
-_TARGET = "dbo.non_sap_target"
+_TARGET = "dbo.non_sap_target_old7"
 _ODS = "dbo.zz_ods_expire"  # ตาราง ODS ชั่วคราวให้ clone_on_send อ่าน
 # cycle ต้องเป็น YYYY-MM จริง (send_card -> clone_on_send validate) ใช้อนาคตกันชนข้อมูลจริง
 _C_DUE = "2097-01"
