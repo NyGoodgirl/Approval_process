@@ -6,6 +6,12 @@
 > schema จริงอยู่ที่ `sql/*.sql` · ดีไซน์ flow ที่ `docs/design_unified_target.md`,
 > `docs/unified_operations_guide.md`, `docs/design_scan_load.md`
 
+> ⚠️ **ปัจจุบัน source ใช้โครงสร้างแบบ WIDE** (ตารางปลายทางและ snapshot มีคอลัมน์เหมือน `hr` ตรงๆ) —
+> อ่าน **`docs/wide_layout.md`** ก่อน ส่วนที่เขียนว่า "canonical 7 คอลัมน์ + `attributes_json`" ในเอกสารนี้
+> (ข้อ 7, 11, 12, 14 และหัวข้อเหตุผลการออกแบบ) คือโครงสร้างเดิม (legacy) ซึ่งตอนนี้อยู่ในตาราง
+> `dbo.non_sap_target_old7` / `dbo.sap_target_old7` และใช้เฉพาะ source ที่ `source_registry.layout = 'CANONICAL'`
+> (ไม่มี source ใช้งานอยู่แล้ว เหลือไว้ให้เทสต์เดิม)
+
 ---
 
 ## ภาพรวม — ตารางแบ่งเป็น 3 กลุ่ม
@@ -253,7 +259,11 @@ snapshot → dbo.NON_SAP_<yyyyMM>
 | `grace_days` | ผ่อนผัน SLA กี่วัน (default 0) |
 | `delete_threshold_pct` | ลบเกินกี่ % ของ active = กัน (guard ลบยกชุดพลาด) |
 | `status_col` | คอลัมน์สถานะ (legacy HR ใช้ group นับ) |
+| `layout` | `WIDE` = `src_view` ชี้ view ของ `hr` ตรงๆ และระบบคัดลอกทีละคอลัมน์ · `CANONICAL` (ค่าเริ่มต้น) = โครง 7 คอลัมน์แบบเดิม — ดู `docs/wide_layout.md` (เพิ่มด้วย `sql/migrate_registry_layout.sql`) |
 | `updated_at` | แก้ล่าสุด |
+
+> แถวที่ใช้งานอยู่: `NON_SAP_UPPC` (`hr.v_non_sap_uppc`), `SAP_0250` … `SAP_7540` (`hr.v_sap_<บริษัท>`, 9 บริษัท) ทั้งหมดเป็น `WIDE`
+> ส่วน `HR_POSITION` เป็น `CANONICAL` แต่เลิกใช้แล้ว (rule ปิดทั้งหมด)
 
 ## 5. `approval.routing_rule` — map source+company → approver
 1 แถว = 1 (source_key, routing_value) · PK `(source_key, routing_value)` · FK → source_registry
@@ -279,6 +289,13 @@ snapshot → dbo.NON_SAP_<yyyyMM>
 # กลุ่ม C — Unified data
 
 ## 7. `dbo.non_sap_target` — ★ ตารางรวมปลายทาง (ทุก source)
+
+> ⚠️ **ตอนนี้ `dbo.non_sap_target` (และ `dbo.sap_target`) เป็นตารางแบบ WIDE** — คอลัมน์ข้อมูลเหมือน `hr`
+> (non-SAP 69 คอลัมน์, SAP 312 คอลัมน์) + คอลัมน์ควบคุมเดียวกับตารางนี้ (`row_sk`, `row_hash`, `valid_from/to`,
+> `is_active`, `row_state`, lineage) แต่ **ไม่มี** `record_name`, `record_status`, `effective_date`, `attributes_json`
+> รายละเอียดอยู่ที่ `docs/wide_layout.md` · ตารางที่อธิบายด้านล่างนี้ (7 คอลัมน์) ตอนนี้ชื่อ `dbo.non_sap_target_old7`
+> (SAP: `dbo.sap_target_old7`) และมีคอลัมน์ cancel ที่ถอดไปแล้วตาม `sql/migrate_drop_cancel.sql`
+
 1 แถว = 1 **เวอร์ชัน** ของ record · PK `row_sk` (surrogate)
 รวม 20+ source ไว้ตารางเดียว กันข้อมูลข้าม source ปนกันด้วย `source_key`
 
@@ -347,6 +364,8 @@ POC มี 3 ตาราง: `dbo.ods_hr_position`, `dbo.ods_source_b`, `dbo.od
 ## 12. `dbo.NON_SAP_<yyyyMM>` — snapshot รายเดือน (freeze)
 PK `(source_key, company_code, business_key)` · ถ่ายภาพ non_sap_target เฉพาะ `is_active=1`
 คอลัมน์ = เหมือน non_sap_target **บวก** `snapshot_cycle` + `snapshot_taken_at`
+> แบบ WIDE: ตารางนี้คัดจาก `dbo.non_sap_target` / `dbo.sap_target` ทุกคอลัมน์ **ยกเว้น `row_sk`** (non-SAP 86 คอลัมน์, SAP 329 คอลัมน์)
+> ระบบที่มี source แบบ WIDE และ CANONICAL active ปนกัน snapshot นี้จะถูก BLOCKED
 
 > ⚠️ อย่าสับสนกับ `approval_snapshot` (ข้อ 13/14): ตัวนี้ = ภาพ **target หลัง merge** สิ้นเดือน
 > (ไว้ตรวจย้อนหลัง). ส่วน `approval_snapshot` = ภาพ **ODS ตอนส่งการ์ด** (ชุดที่ผู้อนุมัติเห็น).
@@ -361,6 +380,8 @@ PK `snapshot_header_id` · UNIQUE `(cycle_id, source_key, company_code, card_ver
 PK `snapshot_id` · FK → header · UNIQUE `(snapshot_header_id, business_key)`
 เก็บ **สำเนา ODS 7 canonical ณ เวลากดส่งการ์ด** (normalize/TRIM แล้ว) —
 `merge` อ่านจากตารางนี้แทน ODS สด เพื่อให้ "ชุดที่อนุมัติ = ชุดที่โหลด" (ดูหลักการด้านล่าง)
+> แบบ WIDE ใช้ตารางแยกตามระบบแทนตารางนี้: `approval.approval_snapshot_non_sap` (77 คอลัมน์) และ
+> `approval.approval_snapshot_sap` (320 คอลัมน์) ผูกกับ header เดียวกัน (ข้อ 13) และใช้ `source_key` แยก source
 
 ---
 
@@ -538,6 +559,9 @@ company_code, business_key) WHERE is_active=1` + ทุก query filter `source_
 **ได้:** เพิ่ม source = insert registry 1 แถว (ไม่สร้าง object ใหม่), Power BI query ที่เดียว
 
 ## 2. ODS canonical — ทุก source โครงเหมือนกัน (ไม่มี view แปลง)
+> ⚠️ **ข้อนี้ถูกแทนที่แล้ว** ข้อมูลจริงใน `hr` ไม่ได้เป็น canonical 7 คอลัมน์ (มีแค่ 2 รูปแบบ: non-SAP 72 / SAP 315 คอลัมน์)
+> จึงเปลี่ยนไปให้ตารางปลายทางและ snapshot มีคอลัมน์เหมือน `hr` ตรงๆ แทน ดู `docs/wide_layout.md` หัวข้อ 1
+> ข้อ "ตารางเดียว ไม่แยกต่อ source" (ข้อ 1) ยังใช้อยู่: non-SAP ตารางเดียว SAP ตารางเดียว
 **บริบท:** source ทุกตัวเป็นข้อมูล HR จากหลายที่ แต่รวม/standardize ใน ODS แล้ว →
 คนละตาราง **แต่โครงเหมือนกันเป๊ะ (canonical)**
 **ทางเลือก:** `registry.src_view` ชี้ตาราง ODS ตรง ๆ — ไม่ต้องมี view แปลง (เพราะ canonical อยู่แล้ว)
@@ -615,6 +639,7 @@ target (CS_AS) จะชน collation error
 
 ## สรุปปรัชญา
 
-> **"เพิ่ม source ใหม่ = เขียน view 1 ตัว + insert config 2 แถว ไม่แตะโค้ด"**
+> **"เพิ่ม source ใหม่ = ลงทะเบียน source 1 แถว (`scripts/register_wide_source.py`) + แถวผู้อนุมัติใน SharePoint List ไม่แตะโค้ด"**
+> (แบบ WIDE: ไม่ต้องเขียน view เพราะตารางใน `hr` โครงสร้างตรงกับตารางปลายทางอยู่แล้ว — ดู `docs/wide_layout.md`)
 > ทุกการตัดสินใจเอียงไปทาง: ขยายง่าย (config/view-driven), ปลอดภัยต่อข้อมูลที่อนุมัติแล้ว
 > (soft-delete + audit + guard), และ idempotent/async-safe (hash + cycle guard + applock)

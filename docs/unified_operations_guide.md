@@ -1,5 +1,9 @@
 # Unified (โซน A) — คู่มือดีไซน์ merge / snapshot / log
 
+> ⚠️ **คอลัมน์ที่กล่าวถึงในคู่มือนี้ (`record_name`, `record_status`, `attributes_json` ฯลฯ) เป็นโครงเดิม 7 คอลัมน์**
+> ตอนนี้ `dbo.non_sap_target` / `dbo.sap_target` เป็นแบบ WIDE (คอลัมน์เหมือน `hr`) ส่วนขั้นตอน merge/snapshot/guard/log
+> ยังเหมือนเดิม ดูความต่างและวิธีเพิ่ม source ที่ **`docs/wide_layout.md`**
+
 > รวม 20+ source ลง **ตารางเดียว** `dbo.non_sap_target` โดยไม่ให้ข้อมูลข้าม source ปนกัน
 > แล้วถ่าย snapshot เก็บภาพรายเดือน ทุกการทำงานบันทึก log ลง `approval.scan_load_log`
 >

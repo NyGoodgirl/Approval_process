@@ -9,6 +9,11 @@
 
 > โปรเจกต์ต้นทาง (Databricks เดิม) อยู่ที่ `../databricks_teams_approval_poc-master`
 
+> **โครงสร้างข้อมูลปัจจุบัน (WIDE):** ตารางปลายทางและ snapshot มีคอลัมน์เหมือนตารางใน `datatank_thai.hr` ตรงๆ
+> (non-SAP 69 คอลัมน์ → `dbo.non_sap_target`, SAP 312 คอลัมน์ → `dbo.sap_target`) แทนแนวคิด "7 คอลัมน์ + JSON" เดิม
+> อ่าน **[docs/wide_layout.md](docs/wide_layout.md)** ก่อน — เอกสารเก่าที่พูดถึง `dbo.ods_*`, `src.v_*` หรือ "canonical 7 คอลัมน์"
+> คือโครงเดิม (legacy) ซึ่งตารางย้ายไปชื่อ `*_old7`
+
 ---
 
 ## สถานะ: ครบทุก flow หลัก ทดสอบกับ Azure SQL จริงแล้ว
@@ -28,9 +33,10 @@ admin   manage_approver    : เปลี่ยน/เพิ่ม/ปิด ผ
 
 ── โซน A (unified) = flow หลัก: รวม 20+ source ลงตารางเดียว dbo.non_sap_target (กันปนด้วย source_key) ──
 scan    scan_unified       : วันที่ 1 scan APPROVED → merge ทุก source เข้า non_sap_target → closures → snapshot
-unified unified_load       : engine merge dbo.ods_<SOURCE> → non_sap_target (scope source_key, contract check,
-                             cycle guard, track delete, closure batch, freshness → ops.source_load_status)
-snapshot snapshot_unified  : snapshot non_sap_target → NON_SAP_<yyyyMM> (PK 3 คอลัมน์, guard ต่อคู่)
+unified unified_load       : engine merge snapshot (ภาพ hr.v_* ตอนส่งการ์ด) → non_sap_target / sap_target แบบ WIDE
+                             (scope source_key, ตรวจคอลัมน์ตรงกับตาราง, cycle guard, track delete, closure batch,
+                             freshness → ops.source_load_status) · เส้นทาง CANONICAL เดิมอ่าน dbo.ods_<SOURCE> → *_old7 (legacy)
+snapshot snapshot_unified  : snapshot non_sap_target / sap_target → NON_SAP_<yyyyMM> / SAP_<yyyyMM> (PK 3 คอลัมน์, guard ต่อคู่)
 freshness ops.v_source_freshness / ops.v_source_sla_history : NEVER_LOADED/CLOSED/FAILING/STALE/OK + SLA
 
 ── legacy (ไม่ schedule แล้ว แต่รันมือได้): HR แยกตาราง ──
@@ -74,7 +80,10 @@ team_approval_poc/
 │  ├─ seed_source_hr.sql     ← source ตัวอย่าง dbo.hr_position + status_col
 │  ├─ target_hr_position.sql ← target table + migrate status (load_status; status.load_batch_key ถอดแล้ว)
 │  ├─ migrate_scan_load_log_collation.sql ← โซน A: scan_load_log + source_key(CS_AS)/source_as_of/post_snapshot
-│  ├─ non_sap_target.sql     ← โซน A: ตารางรวม dbo.non_sap_target (UQ active + FK + CK)
+│  ├─ non_sap_target.sql     ← [legacy] ตารางรวมแบบ 7 คอลัมน์ → dbo.non_sap_target_old7 (sap_target.sql → sap_target_old7)
+│  ├─ migrate_registry_layout.sql ← เพิ่ม source_registry.layout (WIDE / CANONICAL)
+│  ├─ wide_non_sap.sql       ← ★ ตาราง WIDE ของ non-SAP: dbo.non_sap_target + approval.approval_snapshot_non_sap
+│  ├─ wide_sap.sql           ← ★ ตาราง WIDE ของ SAP: dbo.sap_target + approval.approval_snapshot_sap
 │  ├─ ods_sources.sql        ← โซน A: ตาราง ODS canonical (ods_hr_position/ods_source_b/ods_source_c)
 │  ├─ ods_source_template.sql← โซน A: template เพิ่ม source ใหม่ (ตาราง ODS canonical + register ชี้ตรง)
 │  ├─ ops_freshness.sql      ← โซน A: ops.source_load_status + v_source_freshness + v_source_sla_history
@@ -163,12 +172,15 @@ py scripts/seed_config.py         # seed source_registry + routing_rule (HR_POSI
 
 # โซน A (unified) — รัน SQL ตามลำดับ (idempotent, รันซ้ำได้):
 #   1) sql/migrate_scan_load_log_collation.sql   (ต้องก่อน — เพิ่ม source_key CS_AS ใน log)
-#   2) sql/non_sap_target.sql                     (ตารางรวม)
+#   2) sql/non_sap_target.sql                     (legacy: สร้าง dbo.non_sap_target_old7 ให้เทสต์เดิม; sap_target.sql คู่กัน)
 #   3) sql/ops_freshness.sql                      (ops.source_load_status + freshness views
 #        + เพิ่มคอลัมน์ src_view/closed_from_cycle — ต้อง "ก่อน" ods_sources ที่ UPDATE src_view)
 #   4) sql/ods_sources.sql                        (ตาราง ODS canonical + repoint src_view)
 #   5) sql/approval_snapshot.sql                  (snapshot ตอนส่งการ์ด — header+rows;
 #        ไฟล์มี SELECT รายงานสถานะ RCSI/snapshot isolation — ต้องเปิดก่อน deploy)
+#   6) sql/migrate_registry_layout.sql            (คอลัมน์ source_registry.layout)
+#   7) sql/wide_non_sap.sql, sql/wide_sap.sql     (★ ตาราง WIDE ที่ใช้จริง — ไม่ต้องมี hr ตอนติดตั้ง)
+# แล้วลงทะเบียน source: py scripts/register_wide_source.py ... (ดู docs/wide_layout.md หัวข้อ 5)
 ```
 
 ### ก้าว 4 — ทดสอบว่าทุกอย่างทำงาน

@@ -148,8 +148,9 @@ py src\unified_load.py --cycle 2027-01 --closures
 
 > flow ที่ต้องการ (หลัง user กด Approve): **วันที่ 1 → `scan_unified.py` scan หา APPROVED แล้ว
 > merge ทุก source ที่ approve เข้า `non_sap_target` (ตารางเดียว) → snapshot `NON_SAP_<yyyyMM>`**.
-> เพิ่ม source จริงใน prod = มีตาราง ODS canonical (ปกติทีม ODS ทำให้) + ลงทะเบียน registry ชี้ตรง
-> ตาม `sql/ods_source_template.sql` (ไม่แตะโค้ด ไม่ต้องสร้าง view)
+> เพิ่ม source จริง = ตาราง/view ใน `datatank_thai.hr` ที่โครงตรงกับตารางปลายทาง + ลงทะเบียนด้วย
+> `scripts/register_wide_source.py` + เพิ่มแถวผู้อนุมัติใน SharePoint List (ไม่แตะโค้ด ไม่ต้องสร้าง view)
+> ดูขั้นตอนใน `docs/wide_layout.md` หัวข้อ 5 (`sql/ods_source_template.sql` เป็นวิธีเดิมแบบ 7 คอลัมน์)
 
 พฤติกรรมสำคัญ:
 - **กันปน:** ทุก op (insert/update/delete) filter `source_key + company_code` เสมอ —

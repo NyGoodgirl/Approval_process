@@ -1,5 +1,10 @@
 # Design (LOCKED): Unified Final Table รวม 20+ source + Canonical Contract + Freshness
 
+> ⚠️ **เอกสารออกแบบฉบับแรก (โครง canonical 7 คอลัมน์ + `src.v_<source_key>`)** — ถูกแทนที่แล้วด้วยโครงแบบ WIDE
+> ที่ตารางปลายทางมีคอลัมน์เหมือน `hr` ตรงๆ (ดู **`docs/wide_layout.md`**) ส่วนที่ยังใช้ได้: กฎการ merge,
+> cycle guard, closure, freshness และการกันปนด้วย `source_key` ส่วน "canonical contract" และ view `src.v_*`
+> ไม่ได้ใช้แล้ว (ไม่มี schema `src` ใน DB)
+
 สถานะ: LOCKED (พร้อมลงมือตามโซน A) ยังไม่เขียนโค้ดจนกว่าจะได้ go
 ต่อยอดจาก design_scan_load.md, scan_load.py, snapshot.py
 รอบนี้แก้: closed_from_cycle (ตัวเรียก + ตัดรอบ + ข้าม threshold + result CLOSED),
