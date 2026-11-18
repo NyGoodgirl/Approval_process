@@ -34,6 +34,7 @@ sys.path.insert(0, str(_SRC.parent / "scripts"))
 sys.path.insert(0, str(_SRC))
 
 from _db import connect  # noqa: E402
+import wide_layout as wl  # noqa: E402
 
 _SCHEMA = os.environ.get("AZURE_SQL_SCHEMA", "approval")
 
@@ -133,6 +134,10 @@ def _purge_snapshot(conn, *, days: int, batch_size: int, max_batches: int,
     cutoff = "DATEADD(DAY, -?, DATEADD(HOUR, 7, SYSUTCDATETIME()))"
     cur = conn.cursor()
 
+    # ตาราง snapshot แบบ WIDE (1 ตารางต่อระบบ) ที่มีอยู่จริง — ต้องลบแถวพวกนี้ก่อนลบ header
+    # ไม่งั้น FK จาก header จะทำให้ลบไม่ได้ (ชื่อตารางมาจาก whitelist ใน wide_layout.TABLES)
+    wide_tables = [snap for snap, _tgt in wl.TABLES.values() if wl.table_exists(cur, snap)]
+
     # นับ header ที่เข้าเกณฑ์
     cur.execute(
         f"SELECT COUNT(*) FROM {_SNAP_HEADER} h "
@@ -159,6 +164,9 @@ def _purge_snapshot(conn, *, days: int, batch_size: int, max_batches: int,
         placeholders = ",".join("?" for _ in ids)
         cur.execute(
             f"DELETE FROM {_SNAP_ROWS} WHERE snapshot_header_id IN ({placeholders})", *ids)
+        for wide_snap in wide_tables:
+            cur.execute(
+                f"DELETE FROM {wide_snap} WHERE snapshot_header_id IN ({placeholders})", *ids)
         cur.execute(
             f"DELETE FROM {_SNAP_HEADER} WHERE snapshot_header_id IN ({placeholders})", *ids)
         conn.commit()

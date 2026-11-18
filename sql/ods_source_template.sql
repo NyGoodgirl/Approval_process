@@ -1,5 +1,6 @@
 /* =============================================================================
-   TEMPLATE: เพิ่ม source ใหม่เข้า unified (dbo.non_sap_target)
+   TEMPLATE (LEGACY, แบบ CANONICAL 7 คอลัมน์): เพิ่ม source ใหม่เข้า unified (dbo.non_sap_target_old7)
+   source ที่ใช้งานจริงตอนนี้เป็นแบบ WIDE — ใช้ scripts/register_wide_source.py (ดู docs/wide_layout.md)
    -----------------------------------------------------------------------------
    บริบท: ทุก source เป็นข้อมูลโครงเดียวกัน (canonical) อยู่ใน ODS แล้ว — คนละตาราง
    แต่หน้าตาเหมือนกันเป๊ะ. ดังนั้น "ไม่ต้องสร้าง view" — แค่ชี้ src_view ไปที่ตาราง ODS ตรง ๆ.

@@ -29,6 +29,7 @@ sys.path.insert(0, str(_SRC.parent / "scripts"))
 sys.path.insert(0, str(_SRC))
 
 from _db import connect  # noqa: E402
+import wide_layout as wl  # noqa: E402
 
 _SCHEMA = os.environ.get("AZURE_SQL_SCHEMA", "approval")
 _REG = f"[{_SCHEMA}].[source_registry]"
@@ -110,15 +111,29 @@ def get_header(source_key: str, company: str, cycle: str, card_version: int,
             conn.close()
 
 
-def count_rows(snapshot_header_id: int, conn: Any = None) -> int:
-    """Count the actual rows of a snapshot, to cross-check header.row_count."""
+def _rows_table_for(cur, source_key: Optional[str]) -> str:
+    """The table holding this source's snapshot rows: the wide one or the shared 7-column one."""
+    if source_key:
+        cfg = wl.get_source_cfg(cur, source_key)
+        if cfg is not None and cfg["layout"] == "WIDE":
+            return wl.snapshot_table(cfg["source_system"])
+    return _ROWS
+
+
+def count_rows(snapshot_header_id: int, conn: Any = None,
+               source_key: Optional[str] = None) -> int:
+    """Count the actual rows of a snapshot, to cross-check header.row_count.
+
+    Pass source_key for a WIDE source so the right table is counted.
+    """
     own = conn is None
     if own:
         conn = connect()
     try:
         cur = conn.cursor()
+        rows = _rows_table_for(cur, _t(source_key))
         cur.execute(
-            f"SELECT COUNT(*) FROM {_ROWS} WHERE snapshot_header_id = ?",
+            f"SELECT COUNT(*) FROM {rows} WHERE snapshot_header_id = ?",
             int(snapshot_header_id))
         return int(cur.fetchone()[0])
     finally:
@@ -132,12 +147,16 @@ def summary_by_status(source_key: str, company: str, cycle: str, card_version: i
 
     Reads the snapshot, not live ODS, so it stays consistent with record_count.
     Returns {status: count}, or {} when there is no snapshot.
+    A WIDE source has no status column, so it returns {} (the card shows only the total).
     """
     own = conn is None
     if own:
         conn = connect()
     try:
         cur = conn.cursor()
+        cfg = wl.get_source_cfg(cur, _t(source_key))
+        if cfg is not None and cfg["layout"] == "WIDE":
+            return {}
         cur.execute(
             f"SELECT COALESCE(record_status, N'(NULL)') AS st, COUNT(*) AS n "
             f"FROM {_ROWS} WHERE cycle_id = ? AND source_key = ? {_COLL} "
@@ -177,12 +196,34 @@ def clone_on_send(*, source_key: str, company: str, cycle: str,
                     "snapshot_header_id": existing["snapshot_header_id"],
                     "row_count": existing["row_count"]}
 
-        src_table = _get_src_table(cur, source_key)
-        if src_table is None:
+        cfg = wl.get_source_cfg(cur, source_key)
+        if cfg is None:
             raise SystemExit(
                 f"ไม่พบ src_view (ตาราง ODS) ของ source_key={source_key} ใน source_registry "
                 f"(seed config ก่อน)")
-        src_q = _q(src_table)
+        src_q = _q(cfg["src_view"])
+
+        # WIDE: อ่านรายชื่อคอลัมน์จากตาราง snapshot และเช็คว่า view ตรงกัน (ก่อนเปิด txn)
+        # แล้วเตรียมคำสั่ง copy ไว้ ส่วน CANONICAL ใช้คำสั่ง 7 คอลัมน์เดิมด้านล่าง
+        wide_sql: Optional[str] = None
+        rows_table = _ROWS
+        if cfg["layout"] == "WIDE":
+            rows_table = wl.snapshot_table(cfg["source_system"])
+            data_cols = wl.snapshot_data_columns(cur, cfg["source_system"])
+            wl.check_view_matches(cur, src_q, data_cols, cfg["id_col"])
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", cfg["id_col"]):
+                raise ValueError(f"unsafe id_col from config: {cfg['id_col']!r}")
+            col_list = ", ".join(f"[{c}]" for c in data_cols)
+            sel_list = ", ".join(f"s.[{c}]" for c in data_cols)
+            wide_sql = (
+                f"INSERT INTO {rows_table} "
+                "(snapshot_header_id, cycle_id, source_key, company_code, card_version, "
+                f" business_key, source_as_of, {col_list}) "
+                "SELECT ?, ?, ?, ?, ?, "
+                f"       CAST(LTRIM(RTRIM(s.[{cfg['id_col']}])) AS NVARCHAR(128)), "
+                "       CAST(s.[_load_at] AS DATETIME2(3)), "
+                f"       {sel_list} "
+                f"FROM {src_q} s WHERE s.company_code = ?")
 
         # ตั้ง snapshot isolation ก่อนแล้วค่อยเปิด txn
         _set_snapshot_isolation(conn)
@@ -200,20 +241,24 @@ def clone_on_send(*, source_key: str, company: str, cycle: str,
 
             # คัดลอก rows ด้วย statement เดียว trim ชื่อ/สถานะ และ cast ชนิดให้ตรง
             # ดึงทั้ง company เพราะต้องใช้ตรวจ record ที่ถูกลบ
-            cur.execute(
-                f"INSERT INTO {_ROWS} "
-                "(snapshot_header_id, cycle_id, source_key, company_code, card_version, "
-                " business_key, record_name, record_status, effective_date, "
-                " attributes_json, source_as_of) "
-                "SELECT ?, ?, ?, ?, ?, "
-                "       CAST(s.business_key AS NVARCHAR(128)), "
-                "       CAST(LTRIM(RTRIM(s.record_name)) AS NVARCHAR(256)), "
-                "       CAST(LTRIM(RTRIM(s.record_status)) AS NVARCHAR(64)), "
-                "       CAST(s.effective_date AS DATE), "
-                "       s.attributes_json, "
-                "       CAST(s.source_as_of AS DATETIME2(3)) "
-                f"FROM {src_q} s WHERE s.company_code = ?",
-                header_id, cycle, source_key, company, card_version, company)
+            if wide_sql is not None:
+                cur.execute(wide_sql, header_id, cycle, source_key, company,
+                            card_version, company)
+            else:
+                cur.execute(
+                    f"INSERT INTO {_ROWS} "
+                    "(snapshot_header_id, cycle_id, source_key, company_code, card_version, "
+                    " business_key, record_name, record_status, effective_date, "
+                    " attributes_json, source_as_of) "
+                    "SELECT ?, ?, ?, ?, ?, "
+                    "       CAST(s.business_key AS NVARCHAR(128)), "
+                    "       CAST(LTRIM(RTRIM(s.record_name)) AS NVARCHAR(256)), "
+                    "       CAST(LTRIM(RTRIM(s.record_status)) AS NVARCHAR(64)), "
+                    "       CAST(s.effective_date AS DATE), "
+                    "       s.attributes_json, "
+                    "       CAST(s.source_as_of AS DATETIME2(3)) "
+                    f"FROM {src_q} s WHERE s.company_code = ?",
+                    header_id, cycle, source_key, company, card_version, company)
             row_count = cur.rowcount if cur.rowcount is not None and cur.rowcount >= 0 else 0
 
             # อัปเดต row_count จริงใน header ภายใน txn เดียวกัน

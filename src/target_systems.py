@@ -12,9 +12,13 @@ from typing import Dict, Optional
 
 DEFAULT_SYSTEM = "NON_SAP"
 
+# "table" is the final table of the old 7-column (CANONICAL) layout. Since the cut-over the names
+# dbo.non_sap_target / dbo.sap_target belong to the WIDE tables (see wide_layout.TABLES), and the
+# old tables were renamed to *_old7. No active source uses CANONICAL any more; the path is kept
+# so its regression tests keep running.
 SYSTEMS: Dict[str, Dict[str, str]] = {
-    "NON_SAP": {"table": "[dbo].[non_sap_target]", "snapshot_prefix": "NON_SAP"},
-    "SAP": {"table": "[dbo].[sap_target]", "snapshot_prefix": "SAP"},
+    "NON_SAP": {"table": "[dbo].[non_sap_target_old7]", "snapshot_prefix": "NON_SAP"},
+    "SAP": {"table": "[dbo].[sap_target_old7]", "snapshot_prefix": "SAP"},
 }
 
 

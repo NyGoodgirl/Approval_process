@@ -55,7 +55,8 @@ def _person(name: str, display: str, **extra: Any) -> dict:
 
 def config_columns(sources: List[str]) -> List[dict]:
     return [
-        _choice(COL_SOURCE, "Source", sources, required=True),
+        _choice(COL_SOURCE, "Source", sources, required=False,
+                description="เว้นว่างได้ ระบบหา source จาก Company และ System ให้เอง"),
         _text(COL_COMPANY, "Company", required=True,
               description="Company code เช่น 0740"),
         _text(COL_OWNER, "Data Owner Email", required=True,

@@ -28,6 +28,7 @@ sys.path.insert(0, str(_SRC.parent / "scripts"))
 sys.path.insert(0, str(_SRC))
 
 from _db import connect  # noqa: E402
+import wide_layout as wl  # noqa: E402
 
 # public client id ของ SharePoint ใช้ขอ token อ่าน/เขียนในนาม user (device-flow)
 _PUBLIC_CLIENT_ID = "9bc3ab49-b65d-410a-85ad-de819febfddc"
@@ -211,6 +212,60 @@ def _rest_upload(site_url: str, tenant: str, doc_library: str,
 
 # --------------------------------------------------------------------------
 
+# Columns kept out of the "View records" file of WIDE sources: national id, tax and social
+# security ids, passport, bank account, and pay amounts. They are still stored and merged; only
+# the file that goes to SharePoint leaves them out.
+# Override with EXPORT_HIDE_COLUMNS=col1,col2 (replaces this list); EXPORT_HIDE_COLUMNS=- hides none.
+_DEFAULT_HIDDEN = (
+    "identification_card_id", "tax_id", "passport_number", "passport_expiration_date",
+    "social_security_id", "spouse_tax_id",
+    "bank_name_primary", "branch_name_primary", "account_id",
+    "salary", "salary_effective_date", "pa_change_amount", "pa_effective_date",
+    "sa_sa_lumpsum_change_amount", "sa_sa_lumpsum_effective_date",
+    "last_merit_merit_lumpsum_change_amount", "last_merit_merit_lumpsum_date",
+)
+
+
+def hidden_columns() -> frozenset:
+    """Column names left out of the WIDE export (lower-case)."""
+    raw = os.environ.get("EXPORT_HIDE_COLUMNS")
+    if raw is None:
+        return frozenset(c.lower() for c in _DEFAULT_HIDDEN)
+    return frozenset(c.strip().lower() for c in raw.split(",") if c.strip() and c.strip() != "-")
+
+
+def visible_columns(data_cols):
+    """data_cols without the hidden ones, order kept."""
+    hide = hidden_columns()
+    return [c for c in data_cols if c.lower() not in hide]
+
+
+def build_xlsx(cols, rows) -> bytes:
+    """Build the Excel file in memory: one sheet 'records', bold frozen header.
+
+    A text value that starts with '=' would be read by Excel as a formula, and these values
+    come from HR data, so such cells are forced to plain text.
+    """
+    import pandas as pd
+
+    buffer = io.BytesIO()
+    with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
+        pd.DataFrame(rows, columns=list(cols)).to_excel(writer, index=False, sheet_name="records")
+        ws = writer.sheets["records"]
+        from openpyxl.styles import Font
+        from openpyxl.utils import get_column_letter
+        bold = Font(bold=True)
+        for idx, name in enumerate(cols, start=1):
+            ws.cell(row=1, column=idx).font = bold
+            ws.column_dimensions[get_column_letter(idx)].width = min(max(len(str(name)) + 2, 12), 40)
+        ws.freeze_panes = "A2"
+        for row in ws.iter_rows(min_row=2):
+            for cell in row:
+                if isinstance(cell.value, str) and cell.value.startswith("="):
+                    cell.data_type = "s"
+    return buffer.getvalue()
+
+
 def _read_snapshot_rows(conn, source_key: str, routing_value: str, cycle_id: str):
     """Read rows from the snapshot the approver saw, using the latest card_version.
 
@@ -218,9 +273,27 @@ def _read_snapshot_rows(conn, source_key: str, routing_value: str, cycle_id: str
     """
     schema = os.environ.get("AZURE_SQL_SCHEMA", "approval")
     coll = "COLLATE Latin1_General_100_CS_AS"
+    cur = conn.cursor()
+
+    # WIDE: snapshot เก็บคอลัมน์ของ hr ตรงๆ — export company_code + คอลัมน์ข้อมูล
+    # ยกเว้นคอลัมน์ที่ซ่อน (เลขบัตร/เลขภาษี/บัญชีธนาคาร/เงินเดือน ฯลฯ) ซึ่งยังถูก merge ตามปกติ
+    scfg = wl.get_source_cfg(cur, source_key)
+    if scfg is not None and scfg["layout"] == "WIDE":
+        snap = wl.snapshot_table(scfg["source_system"])
+        data_cols = visible_columns(wl.snapshot_data_columns(cur, scfg["source_system"]))
+        wcols = ["company_code"] + data_cols
+        col_sql = ", ".join(f"[{c}]" for c in wcols)
+        cur.execute(
+            f"SELECT {col_sql} FROM {snap} "
+            f"WHERE cycle_id = ? AND source_key = ? {coll} AND company_code = ? {coll} "
+            f"AND card_version = (SELECT MAX(card_version) FROM {snap} "
+            f"  WHERE cycle_id = ? AND source_key = ? {coll} AND company_code = ? {coll}) "
+            f"ORDER BY business_key",
+            cycle_id, source_key, routing_value, cycle_id, source_key, routing_value)
+        return wcols, [list(r) for r in cur.fetchall()]
+
     cols = ["business_key", "record_name", "record_status", "effective_date",
             "attributes_json", "source_as_of"]
-    cur = conn.cursor()
     cur.execute(
         f"SELECT {', '.join(cols)} FROM [{schema}].[approval_snapshot] "
         f"WHERE cycle_id = ? AND source_key = ? {coll} AND company_code = ? {coll} "
@@ -234,8 +307,6 @@ def _read_snapshot_rows(conn, source_key: str, routing_value: str, cycle_id: str
 
 def export_cycle(*, source_key: str, routing_value: str, cycle_id: str) -> dict:
     """Export a scope to Excel, upload to SharePoint, and return a dict with view_url."""
-    import pandas as pd
-
     site_url = os.environ.get("SP_SITE_URL", "").strip()
     tenant = os.environ.get("SP_TENANT", "").strip()
     doc_library = os.environ.get("SP_DOC_LIBRARY", "Shared Documents").strip() or "Shared Documents"
@@ -255,12 +326,7 @@ def export_cycle(*, source_key: str, routing_value: str, cycle_id: str) -> dict:
         conn.close()
 
     # ทำ Excel ในหน่วยความจำ
-    pdf = pd.DataFrame(rows, columns=cols)
-    buffer = io.BytesIO()
-    with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
-        pdf.to_excel(writer, index=False, sheet_name="records")
-    buffer.seek(0)
-    file_bytes = buffer.getvalue()
+    file_bytes = build_xlsx(cols, rows)
     file_name = f"{company_seg}_{cycle_seg}.xlsx"
 
     # อัปขึ้น SharePoint {library}/{root}/{cycle}/{file} — Graph ก่อน ถ้าไม่ตั้งค่อย REST

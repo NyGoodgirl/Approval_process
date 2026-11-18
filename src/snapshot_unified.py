@@ -24,6 +24,7 @@ sys.path.insert(0, str(_SRC.parent / "scripts"))
 sys.path.insert(0, str(_SRC))
 from _db import connect  # noqa: E402
 import target_systems as ts  # noqa: E402
+import wide_layout as wl  # noqa: E402
 
 _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -137,6 +138,38 @@ def _format_alert(g: Dict[str, Any]) -> str:
 
 # -- core --------------------------------------------------------------------
 
+def _system_has_wide_sources(cur, system: str) -> bool:
+    """True if any active company of this system uses a WIDE source.
+
+    Such a system keeps its rows in the wide target (wl.target_table), so the monthly
+    snapshot copies that table. Until every source is WIDE, rows of CANONICAL sources
+    still sit in the old target and are not part of this snapshot.
+    """
+    cur.execute(
+        f"SELECT COUNT(*) FROM {_RULE} r JOIN {_REG} reg ON reg.source_key = r.source_key "
+        "WHERE r.active = 1 AND reg.active = 1 AND reg.[layout] = N'WIDE' "
+        "AND COALESCE(r.source_system, reg.source_system) = ?", ts.normalize(system))
+    return cur.fetchone()[0] > 0
+
+
+def _system_has_canonical_sources(cur, system: str) -> bool:
+    """True if any active company of this system still uses a CANONICAL source."""
+    cur.execute(
+        f"SELECT COUNT(*) FROM {_RULE} r JOIN {_REG} reg ON reg.source_key = r.source_key "
+        "WHERE r.active = 1 AND reg.active = 1 AND reg.[layout] = N'CANONICAL' "
+        "AND COALESCE(r.source_system, reg.source_system) = ?", ts.normalize(system))
+    return cur.fetchone()[0] > 0
+
+
+def _target_columns_for_snapshot(cur, target: str) -> List[str]:
+    """Target columns to copy: everything except the identity column row_sk."""
+    cols = [c for c in wl.table_columns(cur, target) if c != "row_sk"]
+    for c in cols:
+        if not _IDENT_RE.fullmatch(c):
+            raise ValueError(f"unsafe column name in {target}: {c!r}")
+    return cols
+
+
 def _table_exists(cur, schema: str, name: str) -> bool:
     cur.execute("SELECT OBJECT_ID(?)", f"[{schema}].[{name}]")
     return cur.fetchone()[0] is not None
@@ -165,7 +198,12 @@ def _write_log(cur, *, cycle: str, result: str, row_count: int = 0, active_count
 
 
 def snapshot(cycle: str, *, overwrite: bool = False, force: bool = False,
-             system: str = "NON_SAP") -> Dict[str, Any]:
+             system: str = "NON_SAP", allow_mixed: bool = False) -> Dict[str, Any]:
+    """Snapshot one system's final table for a cycle.
+
+    allow_mixed is for tests only. A system with both WIDE and CANONICAL sources keeps rows
+    in two different tables and one snapshot cannot cover both, so it is refused by default.
+    """
     if not _CYCLE_RE.fullmatch(cycle):
         raise SystemExit("cycle ต้องเป็น YYYY-MM (01-12)")
     system = ts.normalize(system)
@@ -179,6 +217,19 @@ def snapshot(cycle: str, *, overwrite: bool = False, force: bool = False,
     conn = connect(); conn.autocommit = True
     cur = conn.cursor()
     got_lock = False
+    # WIDE system: copy the wide target; its column list comes from the table itself
+    wide = _system_has_wide_sources(cur, system)
+    if wide:
+        target = wl.target_table(system)
+        if not allow_mixed and _system_has_canonical_sources(cur, system):
+            _write_log(cur, cycle=cycle, system=system, result="SNAPSHOT_BLOCKED",
+                       error="mixed WIDE + CANONICAL sources in one system")
+            print(f"[SNAPSHOT] BLOCKED — ระบบ {system} มีทั้ง source แบบ WIDE และ CANONICAL "
+                  "ที่ active พร้อมกัน snapshot เดียวครอบคลุมทั้งสองตารางไม่ได้ "
+                  "(ปิด rule ของอย่างใดอย่างหนึ่ง หรือสลับตารางให้เสร็จก่อน)", file=sys.stderr)
+            conn.close()
+            return {"result": "SNAPSHOT_BLOCKED", "exit_code": _EXIT_BLOCKED, "system": system,
+                    "reason": "mixed_layouts"}
     try:
         # ถือ applock กันรันซ้อน ถ้าขอไม่ได้ก็ข้าม
         try:
@@ -210,20 +261,21 @@ def snapshot(cycle: str, *, overwrite: bool = False, force: bool = False,
 
         # เฟส 0: สร้างตาราง __tmp
         cur.execute(f"IF OBJECT_ID(?) IS NOT NULL DROP TABLE {full_tmp}", full_tmp)
-        cur.execute(
-            f"CREATE TABLE {full_tmp} ("
-            " source_key NVARCHAR(128) COLLATE Latin1_General_100_CS_AS NOT NULL,"
-            " company_code NVARCHAR(64) COLLATE Latin1_General_100_CS_AS NOT NULL,"
-            " business_key NVARCHAR(128) COLLATE Latin1_General_100_CS_AS NOT NULL,"
-            " record_name NVARCHAR(256) NULL, record_status NVARCHAR(64) NULL,"
-            " effective_date DATE NULL, attributes_json NVARCHAR(MAX) NULL,"
-            " row_hash VARBINARY(32) NULL, valid_from DATETIME2(3) NULL, valid_to DATETIME2(3) NULL,"
-            " is_active BIT NOT NULL, row_state NVARCHAR(16) NOT NULL,"
-            " source_system NVARCHAR(16) NOT NULL, cycle_id CHAR(7) NULL,"
-            " request_id NVARCHAR(128) NULL, load_batch_key NVARCHAR(256) NULL,"
-            " loaded_at DATETIME2(3) NULL, source_as_of DATETIME2(3) NULL,"
-            " deleted_at DATETIME2(3) NULL,"
-            " snapshot_cycle NVARCHAR(16) NOT NULL, snapshot_taken_at DATETIME2(3) NOT NULL)")
+        if not wide:
+            cur.execute(
+                f"CREATE TABLE {full_tmp} ("
+                " source_key NVARCHAR(128) COLLATE Latin1_General_100_CS_AS NOT NULL,"
+                " company_code NVARCHAR(64) COLLATE Latin1_General_100_CS_AS NOT NULL,"
+                " business_key NVARCHAR(128) COLLATE Latin1_General_100_CS_AS NOT NULL,"
+                " record_name NVARCHAR(256) NULL, record_status NVARCHAR(64) NULL,"
+                " effective_date DATE NULL, attributes_json NVARCHAR(MAX) NULL,"
+                " row_hash VARBINARY(32) NULL, valid_from DATETIME2(3) NULL, valid_to DATETIME2(3) NULL,"
+                " is_active BIT NOT NULL, row_state NVARCHAR(16) NOT NULL,"
+                " source_system NVARCHAR(16) NOT NULL, cycle_id CHAR(7) NULL,"
+                " request_id NVARCHAR(128) NULL, load_batch_key NVARCHAR(256) NULL,"
+                " loaded_at DATETIME2(3) NULL, source_as_of DATETIME2(3) NULL,"
+                " deleted_at DATETIME2(3) NULL,"
+                " snapshot_cycle NVARCHAR(16) NOT NULL, snapshot_taken_at DATETIME2(3) NOT NULL)")
 
         # เฟส 1: COUNT + INSERT ใต้ snapshot isolation
         taken_at = _nowict()
@@ -235,17 +287,25 @@ def snapshot(cycle: str, *, overwrite: bool = False, force: bool = False,
         try:
             cur.execute(f"SELECT COUNT(*) FROM {target} WHERE is_active = 1")
             active_count = cur.fetchone()[0]
-            cur.execute(
-                f"INSERT INTO {full_tmp} "
-                "(source_key, company_code, business_key, record_name, record_status, effective_date,"
-                " attributes_json, row_hash, valid_from, valid_to, is_active, row_state, source_system,"
-                " cycle_id, request_id, load_batch_key, loaded_at, source_as_of, deleted_at,"
-                " snapshot_cycle, snapshot_taken_at) "
-                "SELECT source_key, company_code, business_key, record_name, record_status, effective_date,"
-                " attributes_json, row_hash, valid_from, valid_to, is_active, row_state, source_system,"
-                " cycle_id, request_id, load_batch_key, loaded_at, source_as_of, deleted_at,"
-                " ?, ? "
-                f"FROM {target} WHERE is_active = 1", cycle, taken_at)
+            if wide:
+                # SELECT INTO keeps types, collation and NOT NULL of every target column
+                col_sql = ", ".join(f"[{c}]" for c in _target_columns_for_snapshot(cur, target))
+                cur.execute(
+                    f"SELECT {col_sql}, CAST(? AS NVARCHAR(16)) AS snapshot_cycle, "
+                    f"CAST(? AS DATETIME2(3)) AS snapshot_taken_at "
+                    f"INTO {full_tmp} FROM {target} WHERE is_active = 1", cycle, taken_at)
+            else:
+                cur.execute(
+                    f"INSERT INTO {full_tmp} "
+                    "(source_key, company_code, business_key, record_name, record_status, effective_date,"
+                    " attributes_json, row_hash, valid_from, valid_to, is_active, row_state, source_system,"
+                    " cycle_id, request_id, load_batch_key, loaded_at, source_as_of, deleted_at,"
+                    " snapshot_cycle, snapshot_taken_at) "
+                    "SELECT source_key, company_code, business_key, record_name, record_status, effective_date,"
+                    " attributes_json, row_hash, valid_from, valid_to, is_active, row_state, source_system,"
+                    " cycle_id, request_id, load_batch_key, loaded_at, source_as_of, deleted_at,"
+                    " ?, ? "
+                    f"FROM {target} WHERE is_active = 1", cycle, taken_at)
             row_count = cur.rowcount if cur.rowcount and cur.rowcount >= 0 else 0
             conn.commit()
         except Exception:

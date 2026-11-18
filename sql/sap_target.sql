@@ -1,7 +1,10 @@
 /* =============================================================================
-   Unified Final Table (SAP): dbo.sap_target
+   LEGACY (เส้นทาง CANONICAL 7 คอลัมน์) — เก็บไว้ให้เทสต์เดิม (tests/*) เท่านั้น
+   ตารางจริงของระบบตอนนี้คือ dbo.sap_target แบบ WIDE (sql/wide_sap.sql, docs/wide_layout.md)
    -----------------------------------------------------------------------------
-   โครงเดียวกับ dbo.non_sap_target ทุกอย่าง (ดู sql/non_sap_target.sql) ต่างกันแค่
+   Unified Final Table (SAP, legacy): dbo.sap_target_old7
+   -----------------------------------------------------------------------------
+   โครงเดียวกับ dbo.non_sap_target_old7 ทุกอย่าง (ดู sql/non_sap_target.sql) ต่างกันแค่
    เป็นปลายทางของบริษัทที่ routing_rule.source_system = 'SAP' เพื่อแยก SAP กับ
    NON_SAP ไม่ให้ปนกันในตารางเดียว
    - merge เลือกตารางจาก source_system ของบริษัท (src/target_systems.py)
@@ -11,9 +14,9 @@
 SET QUOTED_IDENTIFIER ON;
 SET ANSI_NULLS ON;
 GO
-IF OBJECT_ID(N'[dbo].[sap_target]', N'U') IS NULL
+IF OBJECT_ID(N'[dbo].[sap_target_old7]', N'U') IS NULL
 BEGIN
-    CREATE TABLE [dbo].[sap_target] (
+    CREATE TABLE [dbo].[sap_target_old7] (
         row_sk          BIGINT IDENTITY(1,1) NOT NULL,
         source_key      NVARCHAR(128)  COLLATE Latin1_General_100_CS_AS  NOT NULL,
         company_code    NVARCHAR(64)   COLLATE Latin1_General_100_CS_AS  NOT NULL,
@@ -34,7 +37,7 @@ BEGIN
         loaded_at   DATETIME2(3)   NOT NULL,
         source_as_of DATETIME2(3)  NULL,
         deleted_at  DATETIME2(3)   NULL,
-        CONSTRAINT PK_sap_target PRIMARY KEY (row_sk),
+        CONSTRAINT PK_sap_target_old7 PRIMARY KEY (row_sk),
         CONSTRAINT FK_sat_source FOREIGN KEY (source_key)
             REFERENCES [approval].[source_registry] (source_key),
         CONSTRAINT CK_sat_attr_json CHECK (attributes_json IS NULL OR ISJSON(attributes_json)=1),
@@ -48,22 +51,22 @@ END
 GO
 -- 1 (source, company, business_key) active ได้แถวเดียว
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'UQ_sap_active'
-               AND object_id = OBJECT_ID(N'[dbo].[sap_target]'))
+               AND object_id = OBJECT_ID(N'[dbo].[sap_target_old7]'))
     CREATE UNIQUE INDEX UQ_sap_active
-        ON [dbo].[sap_target] (source_key, company_code, business_key)
+        ON [dbo].[sap_target_old7] (source_key, company_code, business_key)
         WHERE is_active = 1;
 GO
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_sap_scope'
-               AND object_id = OBJECT_ID(N'[dbo].[sap_target]'))
+               AND object_id = OBJECT_ID(N'[dbo].[sap_target_old7]'))
     CREATE INDEX IX_sap_scope
-        ON [dbo].[sap_target] (source_key, company_code, is_active)
+        ON [dbo].[sap_target_old7] (source_key, company_code, is_active)
         INCLUDE (business_key, row_state, row_hash);
 GO
 IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_sap_batch'
-               AND object_id = OBJECT_ID(N'[dbo].[sap_target]'))
+               AND object_id = OBJECT_ID(N'[dbo].[sap_target_old7]'))
     CREATE INDEX IX_sap_batch
-        ON [dbo].[sap_target] (load_batch_key)
+        ON [dbo].[sap_target_old7] (load_batch_key)
         INCLUDE (source_key, company_code, is_active, row_state);
 GO
-PRINT 'dbo.sap_target ready (SAP final table).';
+PRINT 'dbo.sap_target_old7 ready (SAP final table).';
 GO

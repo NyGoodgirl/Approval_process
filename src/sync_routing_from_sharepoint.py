@@ -15,6 +15,12 @@ trusts the object id over the UPN once one is stored.
 
 Rows missing from the list are left alone unless --deactivate-missing is given.
 
+Source column is optional. A row that leaves it blank names only a company (and System): the job
+finds the one hr source that holds that company (src/source_discovery.py), registers it in
+source_registry when it is new (src/source_registration.py checks the columns first) and then
+treats the row as that source's. A user never names a table. Rows that fill Source in keep working
+as before. --no-auto-register turns the registration off.
+
 Run:
   py src/sync_routing_from_sharepoint.py --dry-run     # plan only, no DB/list writes
   py src/sync_routing_from_sharepoint.py               # apply
@@ -60,9 +66,10 @@ def _entra_lookup_enabled() -> bool:
 
 
 def target_table_for(system: Optional[str]) -> str:
-    """routing_rule.target_table for a system, from the fixed whitelist in target_systems."""
+    """routing_rule.target_table for a system: the final WIDE table (fixed whitelist in wide_layout)."""
     import target_systems as ts
-    return ts.target_table(system).replace("[", "").replace("]", "")
+    import wide_layout as wl
+    return wl.target_table(ts.normalize(system)).replace("[", "").replace("]", "")
 _EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$")
 _SYSTEMS = ("SAP", "NON_SAP")
 
@@ -167,8 +174,11 @@ def validate_items(
         def reject(reason: str) -> None:
             bad.append(Rejected(item_id, source, company, reason))
 
-        if not source or not company:
-            reject("ต้องระบุ Source และ Company")
+        if not company:
+            reject("ต้องระบุ Company")
+            continue
+        if not source:
+            reject("ต้องระบุ Source หรือเว้นว่างให้ระบบหาจาก Company (ต้องมี System)")
             continue
         if seen[(source, company)] > 1:
             reject("มีแถว Source+Company ซ้ำใน List (ต้องเหลือแถวเดียว)")
@@ -307,6 +317,82 @@ def ods_has_data(conn) -> Callable[[str, str], bool]:
         return cur.fetchone() is not None
 
     return check
+
+
+def resolve_blank_sources(conn, items: List[Dict[str, Any]], known_sources: Iterable[str],
+                          *, auto_register: bool = True):
+    """Fill in Source for list rows that left it blank, from their Company and System.
+
+    Returns (items, rejected, to_register, auto):
+      items        the rows to validate (blank ones now carry their Source; rows that could not be
+                   resolved are left out and appear in rejected)
+      rejected     Rejected entries for rows that could not be resolved
+      to_register  {source_key: Candidate} for sources that are not in source_registry yet and
+                   passed the column check (nothing is written here)
+      auto         {item_id: source_key} for the rows resolved automatically
+    Reads the database only.
+    """
+    import source_discovery as sd
+    import source_registration as sr
+
+    if not any(not _norm(it.get("source")) and _norm(it.get("company")) for it in items):
+        return items, [], {}, {}
+
+    cur = conn.cursor()
+    cmap, warnings = sd.company_map(cur, sd.list_candidates(cur))
+    for w in warnings:
+        print(f"  [WARN] {w}", file=sys.stderr)
+
+    known = set(known_sources)
+    out: List[Dict[str, Any]] = []
+    bad: List[Rejected] = []
+    to_register: Dict[str, Any] = {}
+    auto: Dict[str, str] = {}
+    problem: Dict[str, Optional[str]] = {}   # source_key -> why it cannot be used (None = fine)
+    already_registered: set = set()          # active in source_registry but missing from known_sources
+
+    for it in items:
+        company = _norm(it.get("company"))
+        if _norm(it.get("source")) or not company:
+            out.append(it)          # explicit Source, or no company: validate_items decides
+            continue
+        item_id = _norm(it.get("item_id"))
+        system = _norm(it.get("system")).upper()
+        if system not in _SYSTEMS:
+            bad.append(Rejected(item_id, "", company,
+                                f"System ต้องเป็น SAP หรือ NON_SAP ({system or 'ว่าง'})"))
+            continue
+        cand, reason = sd.resolve(cmap, company, system)
+        if cand is None:
+            bad.append(Rejected(item_id, "", company, reason))
+            continue
+        key = cand.source_key
+        if key not in known:
+            if key not in problem:
+                row = sr.get_registered(cur, key)
+                if row is not None and not row[3]:
+                    problem[key] = f"{key} ถูกปิดไว้ใน source_registry (active = 0)"
+                elif row is not None:
+                    problem[key] = None          # registered and active: nothing to register
+                    already_registered.add(key)
+                elif not auto_register:
+                    problem[key] = f"ยังไม่ได้ลงทะเบียน {key} (ปิดการลงทะเบียนอัตโนมัติอยู่)"
+                else:
+                    try:
+                        sr.check_registration(cur, key, cand.system, cand.view, cand.id_col)
+                        problem[key] = None
+                    except sr.RegistrationError as exc:
+                        problem[key] = f"ลงทะเบียน {key} อัตโนมัติไม่ได้: {exc}"
+            if problem[key]:
+                bad.append(Rejected(item_id, key, company, problem[key] or ""))
+                continue
+            if key not in already_registered:
+                to_register[key] = cand
+        resolved = dict(it)
+        resolved["source"] = key
+        out.append(resolved)
+        auto[item_id] = key
+    return out, bad, to_register, auto
 
 
 def plan_changes(
@@ -556,8 +642,10 @@ def read_config_items(g: Graph, list_name: str) -> List[dict]:
 
 # ---------------------------------------------------------------------------
 
-def run(*, dry_run: bool, deactivate_missing: bool, writeback: bool) -> int:
+def run(*, dry_run: bool, deactivate_missing: bool, writeback: bool,
+        auto_register: bool = True) -> int:
     from _db import connect
+    import source_registration as sr
 
     approver_list = os.environ.get("SP_APPROVER_LIST", "Approver Config").strip()
 
@@ -575,24 +663,44 @@ def run(*, dry_run: bool, deactivate_missing: bool, writeback: bool) -> int:
         existing, targets = load_existing(conn)
         lookup = _entra_lookup_enabled()
         print("โหมด: " + ("ค้นหา Entra object id" if lookup else "UPN เท่านั้น (SYNC_ENTRA_LOOKUP=0)"))
-        ok, bad = validate_items(items, sources=sources,
+        all_items = items
+        # rows that leave Source blank: find the hr source that holds the company
+        items, unresolved, to_register, auto = resolve_blank_sources(
+            conn, all_items, sources, auto_register=auto_register)
+        ok, bad = validate_items(items, sources=list(sources) + list(to_register),
                                  resolve=g.resolve_user if lookup else None)
         ok, locked = reject_system_changes(ok, existing)
-        ok, unknown = reject_unknown_companies(ok, existing, ods_has_data(conn))
-        bad = bad + locked + unknown
+        # a company found by discovery has data by construction (it was read from the view)
+        found = {(auto[d.item_id], d.routing_value) for d in ok if d.item_id in auto}
+        table_has_data = ods_has_data(conn)
+        ok, unknown = reject_unknown_companies(
+            ok, existing, lambda s, c: (s, c) in found or table_has_data(s, c))
+        bad = unresolved + bad + locked + unknown
         changes = plan_changes(ok, existing, deactivate_missing=deactivate_missing,
                                scope_sources={d.source_key for d in ok})
+        # only sources that a valid row will really use are registered
+        new_sources = [to_register[k] for k in sorted(set(to_register) & {d.source_key for d in ok})]
 
         for r in bad:
             print(f"  [REJECT] {r.source_key}/{r.routing_value} (item {r.item_id}): {r.reason}")
+        for cand in new_sources:
+            print(f"  [REGISTER] {cand.source_key} -> {cand.view} (id_col={cand.id_col})")
         for c in changes:
-            print(f"  [{c.kind}] {c.source_key}/{c.routing_value}")
+            via = " (Source หาอัตโนมัติจาก Company)" if (
+                c.desired is not None and c.desired.item_id in auto) else ""
+            print(f"  [{c.kind}] {c.source_key}/{c.routing_value}{via}")
         unchanged = len(ok) - sum(1 for c in changes if c.desired is not None)
         print(f"สรุป: เปลี่ยน {len(changes)}, ไม่เปลี่ยน {unchanged}, ปฏิเสธ {len(bad)}")
 
         if dry_run:
             print("[DRY-RUN] ไม่เขียน DB และไม่เขียนสถานะกลับ List")
             return 1 if bad else 0
+
+        if new_sources:
+            cur = conn.cursor()
+            for cand in new_sources:
+                sr.register(cur, cand.source_key, cand.system, cand.view, cand.id_col)
+            conn.commit()
 
         if changes:
             apply_changes(conn, changes, targets)
@@ -602,11 +710,12 @@ def run(*, dry_run: bool, deactivate_missing: bool, writeback: bool) -> int:
 
         if writeback:
             ok_ids = {d.item_id for d in ok}
-            for it in items:
+            for it in all_items:
                 rej = next((r for r in bad if r.item_id == it["item_id"]), None)
                 if rej is None and it["item_id"] not in ok_ids:
                     continue
-                status, msg = ("ERROR", rej.reason) if rej else ("OK", "synced")
+                synced = f"synced; Source={auto[it['item_id']]}" if it["item_id"] in auto else "synced"
+                status, msg = ("ERROR", rej.reason) if rej else ("OK", synced)
                 if (it["sync_status"], it["sync_message"]) == (status, msg[:250]):
                     continue
                 try:
@@ -626,10 +735,12 @@ def main() -> int:
                     help="ปิด (active=0) rule ที่ไม่อยู่ใน List แล้ว (default: ไม่แตะ)")
     ap.add_argument("--no-writeback", action="store_true",
                     help="ไม่เขียน SyncStatus/SyncMessage กลับ List")
+    ap.add_argument("--no-auto-register", action="store_true",
+                    help="แถวที่เว้น Source ว่าง: หา source จาก Company ได้ แต่ไม่ลงทะเบียน source ใหม่ให้")
     args = ap.parse_args()
     try:
         return run(dry_run=args.dry_run, deactivate_missing=args.deactivate_missing,
-                   writeback=not args.no_writeback)
+                   writeback=not args.no_writeback, auto_register=not args.no_auto_register)
     except Exception as exc:  # noqa: BLE001
         print(f"[FATAL] {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2

@@ -24,6 +24,8 @@ sys.path.insert(0, str(_SRC.parent / "scripts"))
 sys.path.insert(0, str(_SRC))
 from _db import connect  # noqa: E402
 import target_systems as ts  # noqa: E402
+import wide_layout as wl  # noqa: E402
+import wide_merge as wm  # noqa: E402
 
 _SCHEMA = os.environ.get("AZURE_SQL_SCHEMA", "approval")
 _REG = f"[{_SCHEMA}].[source_registry]"
@@ -87,12 +89,13 @@ def _hash_expr(alias: str) -> str:
 
 def _get_source_cfg(cur, source_key: str) -> Optional[Dict[str, Any]]:
     cur.execute(
-        f"SELECT src_view, source_system, delete_threshold_pct FROM {_REG} "
+        f"SELECT src_view, source_system, delete_threshold_pct, [layout] FROM {_REG} "
         "WHERE source_key = ? AND active = 1", source_key)
     r = cur.fetchone()
     if r is None:
         return None
-    return {"src_view": r[0], "source_system": r[1], "delete_threshold_pct": r[2]}
+    return {"src_view": r[0], "source_system": r[1], "delete_threshold_pct": r[2],
+            "layout": (r[3] or "CANONICAL").strip()}
 
 
 def _get_rule(cur, source_key: str, company: str) -> Optional[Dict[str, Any]]:
@@ -244,8 +247,13 @@ def _mark_attempt_failed(cur, *, source_key, company, result) -> None:
 
 # ---- core merge ------------------------------------------------------------
 
-def _snapshot_relation(cycle: str, source_key: str, company: str, card_version: int) -> str:
+def _snapshot_relation(cycle: str, source_key: str, company: str, card_version: int,
+                       table: Optional[str] = None,
+                       data_cols: Optional[List[str]] = None) -> str:
     """Return a derived table over approval_snapshot, used in place of src_view.
+
+    table / data_cols are for the WIDE layout: the wide snapshot table and its data columns
+    (names come from sys.columns, bracket-quoted). Without them it is the 7-column table.
 
     Values are embedded as literals (ไม่ใช่ bind param เพราะผลลัพธ์ถูกต่อเป็น
     FROM-clause SQL). ปลอดภัยเชิงลึก 2 ชั้น: (1) _snap_key_ok กันอักขระควบคุม/null/
@@ -260,10 +268,15 @@ def _snapshot_relation(cycle: str, source_key: str, company: str, card_version: 
 
     def _lit(v: str) -> str:
         return "N'" + str(v).replace("'", "''") + "'"
+    if data_cols is not None:
+        select_list = ("business_key, source_as_of, company_code, "
+                       + ", ".join(f"[{c}]" for c in data_cols))
+    else:
+        select_list = ("business_key, record_name, record_status, effective_date, "
+                       "attributes_json, source_as_of, company_code")
     return (
-        "(SELECT business_key, record_name, record_status, effective_date, "
-        " attributes_json, source_as_of, company_code "
-        f"FROM {_SNAP} "
+        f"(SELECT {select_list} "
+        f"FROM {table or _SNAP} "
         f"WHERE cycle_id = {_lit(cycle)} "
         f"AND source_key = {_lit(source_key)} {_COLL} "
         f"AND company_code = {_lit(company)} {_COLL} "
@@ -319,10 +332,28 @@ def merge_one(source_key: str, company: str, cycle: str,
 
         # ปลายทางตามระบบของบริษัท: SAP -> sap_target, NON_SAP -> non_sap_target
         system = ts.normalize(source_system) if source_system else _resolve_system(cur, source_key, company)
-        target = ts.target_table(system)
+        wide = cfg["layout"] == "WIDE"
+        typed_cols: List[Tuple[str, str]] = []
+        if wide:
+            # WIDE: ตาราง snapshot/target ที่คอลัมน์ตรงกับ hr — อ่านรายชื่อคอลัมน์จากตารางเอง
+            # และเช็คว่า snapshot กับ target ยังตรงกัน ไม่ตรงก็หยุดก่อนแตะข้อมูล
+            try:
+                target = wl.target_table(system)
+                snap_rows = wl.snapshot_table(system)
+                typed_cols = wl.snapshot_data_columns_typed(cur, system)
+                wl.check_target_matches(cur, system, [c for c, _ in typed_cols])
+            except SystemExit as e:
+                conn.rollback()
+                return _fail_log("NO_CONFIG", str(e))
+        else:
+            target = ts.target_table(system)
+            snap_rows = _SNAP
 
         # อ่านจาก snapshot ไม่ใช่ ODS สด เลยไม่ต้อง contract check เหมือน src_view
-        src_view = _snapshot_relation(cycle, source_key, company, card_version)
+        src_view = _snapshot_relation(
+            cycle, source_key, company, card_version,
+            table=snap_rows if wide else None,
+            data_cols=[c for c, _ in typed_cols] if wide else None)
 
         # cycle guard: ถือ applock ก่อน แล้วค่อยอ่าน last_cycle มาตัดสิน
         rc = _applock(cur, source_key, company)
@@ -355,7 +386,7 @@ def merge_one(source_key: str, company: str, cycle: str,
 
             # จำนวน rows จริงต้องตรงกับ header.row_count กันภาพค้างกลางทาง
             cur.execute(
-                f"SELECT COUNT(*) FROM {_SNAP} WHERE snapshot_header_id = ?", header_id)
+                f"SELECT COUNT(*) FROM {snap_rows} WHERE snapshot_header_id = ?", header_id)
             actual_rows = int(cur.fetchone()[0])
             if actual_rows != header_count:
                 conn.rollback()
@@ -419,16 +450,28 @@ def merge_one(source_key: str, company: str, cycle: str,
         valid_from = _now()
         if is_closing_run:
             ins = upd = nochange = 0
-            deleted = _close_all(cur, source_key, company, cycle, request_id, batch_key, valid_from,
-                                 target, system)
+            if wide:
+                deleted = wm.close_all(cur, source_key, company, cycle, request_id, batch_key,
+                                       valid_from, target, system, typed_cols)
+            else:
+                deleted = _close_all(cur, source_key, company, cycle, request_id, batch_key,
+                                     valid_from, target, system)
             result = "CLOSED"
             source_as_of = None
         else:
-            upd = _close_changed(cur, source_key, company, src_view, valid_from, target)
-            ins = _insert_new(cur, source_key, company, cycle, request_id, batch_key, src_view, valid_from,
-                          target, system)
-            deleted = _delete_detect(cur, source_key, company, cycle, request_id, batch_key, src_view, valid_from,
-                                 target, system)
+            if wide:
+                upd = wm.close_changed(cur, source_key, company, src_view, valid_from, target,
+                                       typed_cols)
+                ins = wm.insert_new(cur, source_key, company, cycle, request_id, batch_key,
+                                    src_view, valid_from, target, system, typed_cols)
+                deleted = wm.delete_detect(cur, source_key, company, cycle, request_id, batch_key,
+                                           src_view, valid_from, target, system, typed_cols)
+            else:
+                upd = _close_changed(cur, source_key, company, src_view, valid_from, target)
+                ins = _insert_new(cur, source_key, company, cycle, request_id, batch_key, src_view,
+                                  valid_from, target, system)
+                deleted = _delete_detect(cur, source_key, company, cycle, request_id, batch_key,
+                                         src_view, valid_from, target, system)
             nochange = max(src_count - ins, 0)
             result = "LOADED"
 
