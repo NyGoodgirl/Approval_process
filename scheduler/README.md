@@ -4,6 +4,8 @@
 
 | งาน | สคริปต์ | ตารางเวลา | ทำอะไร |
 |---|---|---|---|
+| **sync approver config** | `run_daily_sync_config.ps1` | ทุกวัน 05:30 | อ่าน SharePoint List `Approver Config` → ตรวจ → เขียน `routing_rule` (ดู `docs/sharepoint_config_list_setup.md`) |
+| **ส่งการ์ดใบแรก** (Flow 1) | `run_monthly_send.ps1` | วันที่ 25 ของเดือน 06:30 | ส่งการ์ดรอบเดือนนั้น (25 พ.ย. → รอบ `2026-11`) ให้ทุกบริษัทที่ active ข้ามบริษัทที่ปิดแล้วหรือส่งรอบนี้ไปแล้ว |
 | **expire + resend** (Flow 4) | `run_daily_expire.ps1` | ทุกวัน 06:00 | หาการ์ด PENDING ที่หมดอายุ → EXPIRED แล้ว resend ใบใหม่ (ยิง Power Automate จริง) |
 | **escalate to admin** | `run_daily_escalate.ps1` | ทุกวัน 07:00 | ถ้า owner ยังไม่กดใกล้วันที่ 1 (ภายใน `ESCALATE_LEAD_DAYS`=1 วัน) → ส่งการ์ดให้ admin กดแทน (ยิง PA จริง). job self-gate: วันที่ไม่เข้าหน้าต่างจะไม่ทำอะไร |
 | **unified** (โซน A) | `run_monthly_unified.ps1` | วันที่ 1 ของเดือน 03:00 | scan APPROVED → merge **ทุก source** → `non_sap_target` + ปิดบริษัท + snapshot `NON_SAP_<yyyyMM>` |

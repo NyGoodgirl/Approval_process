@@ -74,6 +74,8 @@ SYNC_ALLOWED_DOMAINS=metrosystems.co.th,scg.com           # ว่าง = ไ�
 - อีเมลผิดรูปแบบ หรือโดเมนไม่อยู่ใน `SYNC_ALLOWED_DOMAINS`
 - Owner = Admin
 - หาบุคคลไม่เจอใน Entra หรือบัญชีถูกปิด (เฉพาะเมื่อ `SYNC_ENTRA_LOOKUP=1`)
+- บริษัทใหม่ (ยังไม่มีใน `routing_rule`) ที่ไม่มีข้อมูลใน ODS ของ source นั้น (กันพิมพ์ company code ผิด
+  และกันการ์ดว่าง) — user เพิ่มบริษัทใหม่เองได้ แต่ข้อมูลของบริษัทต้องเข้า ODS ก่อน
 - System ต่างจากที่มีใน DB (SAP/NON_SAP เปลี่ยนไม่ได้หลังตั้งแล้ว เพราะเป็นตัวเลือกตารางปลายทาง
   `sap_target` / `non_sap_target` ต้องให้ผู้ดูแลย้ายข้อมูลเดิมและแก้ใน DB เอง)
 

@@ -13,7 +13,7 @@
 
 | # | Flow | trigger | ไฟล์หลัก | auto/manual |
 |---|---|---|---|---|
-| 1 | ส่งการ์ด | คน/ระบบสั่ง | `send_card.py` | manual |
+| 1 | ส่งการ์ด | Task Scheduler วันที่ 25 (`send_monthly.py`) หรือคนสั่ง | `send_card.py` | auto + manual |
 | 2 | รับผลอนุมัติ (callback) | คนกดใน Teams → Power Automate | `callback_app.py` | auto (event) |
 | 3 | merge วันที่ 1 | Task Scheduler (วันที่ 1) | `scan_unified.py` | auto |
 | 4 | expire + resend | Task Scheduler (รายวัน) | `expire_and_resend.py` | auto |

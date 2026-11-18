@@ -46,6 +46,8 @@
 param(
     [switch]$Unregister,
     [string]$SyncConfigTime = "05:30", # sync approver config จาก SharePoint (ก่อน expire/resend)
+    [string]$SendTime    = "06:30",   # ส่งการ์ดใบแรกของรอบ (หลัง sync 05:30)
+    [int]$SendDay        = 25,        # วันที่ของเดือนที่ส่งการ์ดใบแรก (รอบ = เดือนนั้น)
     [string]$ExpireTime  = "06:00",
     [string]$EscalateTime = "07:00",  # escalation รายวัน (job self-gate: ทำงานเฉพาะใกล้วันที่ 1)
     [string]$UnifiedTime = "03:00",   # scan_unified: scan APPROVED → merge → closures → snapshot
@@ -57,12 +59,14 @@ $ErrorActionPreference = "Stop"
 
 $ScriptDir    = Split-Path -Parent $MyInvocation.MyCommand.Path
 $SyncConfigWrap = Join-Path $ScriptDir "run_daily_sync_config.ps1"
+$SendWrap      = Join-Path $ScriptDir "run_monthly_send.ps1"
 $ExpireWrap    = Join-Path $ScriptDir "run_daily_expire.ps1"
 $EscalateWrap  = Join-Path $ScriptDir "run_daily_escalate.ps1"
 $UnifiedWrap   = Join-Path $ScriptDir "run_monthly_unified.ps1"
 $RetentionWrap = Join-Path $ScriptDir "run_daily_retention.ps1"
 
 $TaskSyncConfig = "ApprovalSyncConfigDaily"
+$TaskSend      = "ApprovalSendMonthly"
 $TaskExpire    = "ApprovalExpireResendDaily"
 $TaskEscalate  = "ApprovalEscalateAdminDaily"
 $TaskScan      = "ApprovalScanLoadMonthly"   # legacy — ถอนออกเท่านั้น ไม่ลงทะเบียนใหม่
@@ -80,6 +84,7 @@ function Remove-TaskIfExists([string]$Name) {
 # --- ถอนอย่างเดียว ---
 if ($Unregister) {
     Remove-TaskIfExists $TaskSyncConfig
+    Remove-TaskIfExists $TaskSend
     Remove-TaskIfExists $TaskExpire
     Remove-TaskIfExists $TaskEscalate
     Remove-TaskIfExists $TaskScan
@@ -90,6 +95,7 @@ if ($Unregister) {
 }
 
 if (-not (Test-Path $SyncConfigWrap)) { Write-Error "ไม่พบ $SyncConfigWrap"; exit 1 }
+if (-not (Test-Path $SendWrap))      { Write-Error "ไม่พบ $SendWrap";      exit 1 }
 if (-not (Test-Path $ExpireWrap))    { Write-Error "ไม่พบ $ExpireWrap";    exit 1 }
 if (-not (Test-Path $EscalateWrap))  { Write-Error "ไม่พบ $EscalateWrap";  exit 1 }
 if (-not (Test-Path $UnifiedWrap))   { Write-Error "ไม่พบ $UnifiedWrap";   exit 1 }
@@ -112,6 +118,24 @@ Register-ScheduledTask -TaskName $TaskSyncConfig -Action $ActionSync `
     -Trigger $TriggerSync -Settings $SettingsSync -User $User -RunLevel Limited `
     -Description "Sync owner/admin ของแต่ละบริษัทจาก SharePoint List เข้า routing_rule ทุกวัน (ก่อนรอบส่งการ์ด)" | Out-Null
 Write-Host "ลงทะเบียน: $TaskSyncConfig (ทุกวัน $SyncConfigTime)"
+
+# --- 0b) monthly first send (วันที่ $SendDay, รอบ = เดือนนั้น) ---
+Remove-TaskIfExists $TaskSend
+$ActionSend = New-ScheduledTaskAction -Execute "powershell.exe" `
+    -Argument ("-NoProfile -ExecutionPolicy Bypass -File `"{0}`"" -f $SendWrap)
+$CimTriggerSend = Get-CimClass -Namespace Root/Microsoft/Windows/TaskScheduler `
+    -ClassName MSFT_TaskMonthlyTrigger
+$SendTrigger = New-CimInstance -CimClass $CimTriggerSend -ClientOnly
+$SendTrigger.DaysOfMonth   = $SendDay
+$SendTrigger.MonthsOfYear  = 4095   # ทุกเดือน
+$SendTrigger.StartBoundary = ([DateTime]::Today.ToString("yyyy-MM-dd") + "T" + $SendTime + ":00")
+$SendTrigger.Enabled = $true
+$SettingsSend = New-ScheduledTaskSettingsSet -StartWhenAvailable `
+    -DontStopOnIdleEnd -ExecutionTimeLimit (New-TimeSpan -Hours 2)
+Register-ScheduledTask -TaskName $TaskSend -Action $ActionSend `
+    -Trigger $SendTrigger -Settings $SettingsSend -User $User -RunLevel Limited `
+    -Description "ส่งการ์ดใบแรกของรอบเดือนให้ทุกบริษัทที่ active (ยิง Power Automate) วันที่ $SendDay" | Out-Null
+Write-Host "ลงทะเบียน: $TaskSend (วันที่ $SendDay ของเดือน $SendTime)"
 
 # --- 1) daily expire ---
 Remove-TaskIfExists $TaskExpire

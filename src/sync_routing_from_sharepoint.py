@@ -267,6 +267,48 @@ def reject_system_changes(
     return ok, bad
 
 
+def reject_unknown_companies(
+    desired: List[Desired], existing: Dict[Tuple[str, str], Dict[str, Any]],
+    has_data: Callable[[str, str], bool],
+) -> Tuple[List[Desired], List[Rejected]]:
+    """A company new to routing_rule must already have rows in its source's ODS table.
+
+    Users may add companies themselves; this catches a mistyped code (0470 for 0740),
+    which would otherwise create an approver for a company that does not exist and an
+    empty card every month. Companies already in routing_rule are not checked again.
+    """
+    ok: List[Desired] = []
+    bad: List[Rejected] = []
+    for d in desired:
+        if (d.source_key, d.routing_value) in existing or has_data(d.source_key, d.routing_value):
+            ok.append(d)
+        else:
+            bad.append(Rejected(
+                d.item_id, d.source_key, d.routing_value,
+                f"ไม่พบข้อมูลของ Company {d.routing_value} ใน ODS ของ {d.source_key} "
+                "(พิมพ์ code ผิด หรือข้อมูลยังไม่เข้า ODS)"))
+    return ok, bad
+
+
+def ods_has_data(conn) -> Callable[[str, str], bool]:
+    """has_data(source_key, company) backed by the ODS table that source_registry points to."""
+    from snapshot_source import _get_src_table, _q
+
+    cur = conn.cursor()
+    cache: Dict[str, Optional[str]] = {}
+
+    def check(source_key: str, company: str) -> bool:
+        if source_key not in cache:
+            cache[source_key] = _get_src_table(cur, source_key)
+        table = cache[source_key]
+        if not table:
+            return False
+        cur.execute(f"SELECT TOP 1 1 FROM {_q(table)} WHERE company_code = ?", company)
+        return cur.fetchone() is not None
+
+    return check
+
+
 def plan_changes(
     desired: List[Desired], existing: Dict[Tuple[str, str], Dict[str, Any]],
     *, deactivate_missing: bool = False, scope_sources: Iterable[str] = (),
@@ -536,7 +578,8 @@ def run(*, dry_run: bool, deactivate_missing: bool, writeback: bool) -> int:
         ok, bad = validate_items(items, sources=sources,
                                  resolve=g.resolve_user if lookup else None)
         ok, locked = reject_system_changes(ok, existing)
-        bad = bad + locked
+        ok, unknown = reject_unknown_companies(ok, existing, ods_has_data(conn))
+        bad = bad + locked + unknown
         changes = plan_changes(ok, existing, deactivate_missing=deactivate_missing,
                                scope_sources={d.source_key for d in ok})
 
