@@ -19,6 +19,12 @@ except ImportError:  # pragma: no cover
 
 _SAFE_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
 _VALID_DECISIONS = {"APPROVE", "REJECT"}
+# PROCESSING ที่ค้างนานกว่านี้ถือว่า process เดิมตาย และ retry รับช่วงต่อได้
+STALE_PROCESSING_SECONDS = 300
+# ความยาวสูงสุดของฟิลด์ที่เก็บลง approval_log (ตรงกับขนาดคอลัมน์)
+_MAX_SCOPE_LEN = {"source_key": 128, "routing_value": 256, "responder_object_id": 64}
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
+_EMAIL_PATTERN = re.compile(r"^[^@\s]{1,128}@[^@\s]{1,128}$")
 
 
 def _t(v: Optional[str]) -> Optional[str]:
@@ -70,6 +76,12 @@ class ApprovalDecision:
             raise ValueError("decision must be APPROVE or REJECT.")
         if not self.responded_by or len(self.responded_by) > 256:
             raise ValueError("responded_by is required and must be <= 256 characters.")
+        if not _EMAIL_PATTERN.fullmatch(self.responded_by):
+            raise ValueError("responded_by must look like an email/UPN.")
+        for name, limit in _MAX_SCOPE_LEN.items():
+            value = getattr(self, name) or ""
+            if len(value) > limit or _CONTROL_CHARS.search(value):
+                raise ValueError(f"{name} must be <= {limit} characters with no control characters.")
         if int(self.card_version) < 1:
             raise ValueError("card_version must be >= 1.")
         # responded_at ต้อง parse ได้และมี timezone
@@ -97,7 +109,8 @@ class ApprovalAuditStore:
         """
         cur = self._conn.cursor()
         cur.execute(
-            f"SELECT request_id, decision, responded_by, processing_status, retry_count "
+            f"SELECT request_id, decision, responded_by, processing_status, retry_count, "
+            f"DATEDIFF(SECOND, received_at, DATEADD(HOUR, 7, SYSUTCDATETIME())) "
             f"FROM {self._q} WHERE event_id = ?",
             _t(event.event_id),
         )
@@ -132,24 +145,31 @@ class ApprovalAuditStore:
                     return False
                 raise
 
-        db_request, db_decision, db_responder, status, retry = row
+        db_request, db_decision, db_responder, status, _retry, age_seconds = row
         # event_id เดิมแต่ข้อมูลต่างกัน ถือว่าชนกัน ไม่ใช่การ retry
         if (db_request != event.request_id or db_decision != event.decision
                 or db_responder != event.responded_by):
             raise ValueError("Event ID collision detected (business data differs).")
 
-        if status in ("PROCESSING", "COMPLETED"):
+        if status == "COMPLETED":
+            return False
+        # PROCESSING ที่ค้างนานเกินกำหนด = process เดิมน่าจะตายกลางทาง ให้ retry เข้ามารับช่วงต่อได้
+        # ถ้ายังไม่เกินกำหนดแปลว่ายังมีคนทำอยู่ ถือเป็นการกดซ้ำ
+        if status == "PROCESSING" and (age_seconds is None or age_seconds < STALE_PROCESSING_SECONDS):
             return False
 
-        # retry ได้ ตั้งเป็น PROCESSING แล้วเพิ่ม retry_count
+        # retry ได้ ตั้งเป็น PROCESSING แล้วเพิ่ม retry_count และรีเซ็ตเวลารับ
+        # WHERE ล็อกสถานะเดิมไว้ ถ้ามี callback อื่นรับช่วงไปก่อน rowcount จะเป็น 0 และเราไม่ใช่ผู้รับ
         cur.execute(
             f"UPDATE {self._q} SET processing_status = 'PROCESSING', "
-            "retry_count = ISNULL(retry_count,0) + 1, error_type = NULL "
-            "WHERE event_id = ?",
-            _t(event.event_id),
+            "retry_count = ISNULL(retry_count,0) + 1, error_type = NULL, "
+            "received_at = DATEADD(HOUR, 7, SYSUTCDATETIME()) "
+            "WHERE event_id = ? AND processing_status = ?",
+            _t(event.event_id), status,
         )
+        taken = cur.rowcount == 1
         self._conn.commit()
-        return True
+        return taken
 
     def complete(self, event: ApprovalDecision) -> None:
         cur = self._conn.cursor()

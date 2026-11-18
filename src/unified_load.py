@@ -12,6 +12,7 @@ deletes before touching the target.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import sys
@@ -26,6 +27,7 @@ from _db import connect  # noqa: E402
 import target_systems as ts  # noqa: E402
 import wide_layout as wl  # noqa: E402
 import wide_merge as wm  # noqa: E402
+from error_text import safe_error  # noqa: E402
 
 _SCHEMA = os.environ.get("AZURE_SQL_SCHEMA", "approval")
 _REG = f"[{_SCHEMA}].[source_registry]"
@@ -56,6 +58,8 @@ def _snap_key_ok(v: str) -> bool:
     if not v or len(v) > 128:
         return False
     return _SNAP_KEY_BAD.search(v) is None
+
+
 _CANONICAL = ("company_code", "business_key", "record_name", "record_status",
               "effective_date", "attributes_json", "source_as_of")
 # ชนิดปลายทาง: (base_type, max_len) — max_len=None คือไม่เช็กความยาว
@@ -316,7 +320,6 @@ def merge_one(source_key: str, company: str, cycle: str,
                    request_id=request_id, result=result, batch_key=batch_key, error=error)
         if result.startswith("FAILED"):
             _mark_attempt_failed(c2, source_key=source_key, company=company, result=result)
-        c2.commit() if hasattr(c2, "commit") else None
         return {"source_key": source_key, "company": company, "cycle": cycle,
                 "result": result, "error": error, "load_batch_key": batch_key}
 
@@ -502,11 +505,11 @@ def merge_one(source_key: str, company: str, cycle: str,
                 "FAILED_EXCEPTION", source_key, company)
             _write_log(c3, source_key=source_key, company=company, cycle=cycle,
                        request_id=request_id, result="FAILED_EXCEPTION",
-                       error=f"{type(exc).__name__}: {exc}", batch_key=batch_key)
+                       error=safe_error(exc), batch_key=batch_key)
         except Exception:
             pass
         return {"source_key": source_key, "company": company, "cycle": cycle,
-                "result": "FAILED_EXCEPTION", "error": f"{type(exc).__name__}: {exc}",
+                "result": "FAILED_EXCEPTION", "error": safe_error(exc),
                 "load_batch_key": batch_key}
     finally:
         conn.close()
@@ -687,7 +690,6 @@ def main() -> int:
     ap.add_argument("--all", action="store_true",
                     help="merge ทุก (source, company) ที่ active ของ cycle นี้ (งานรายเดือน)")
     a = ap.parse_args()
-    import json
     if a.closures:
         r = run_closures(a.cycle, system=a.system)
     elif a.all:

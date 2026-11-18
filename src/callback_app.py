@@ -76,8 +76,9 @@ def _check_auth(authorization: Optional[str]) -> None:
         raise HTTPException(status_code=503,
                             detail="callback auth not configured")
     expected = f"Bearer {_CALLBACK_TOKEN}"
-    # เทียบแบบ constant-time กัน timing attack
-    if not hmac.compare_digest(authorization or "", expected):
+    # เทียบแบบ constant-time กัน timing attack. เทียบเป็น bytes เพราะ compare_digest กับ str
+    # ที่มีอักขระไม่ใช่ ASCII จะ raise TypeError (กลายเป็น 500 แทน 401)
+    if not hmac.compare_digest((authorization or "").encode("utf-8"), expected.encode("utf-8")):
         raise HTTPException(status_code=401, detail="unauthorized")
 
 
@@ -186,10 +187,12 @@ def _match(cfg_oid: str, cfg_upn: str, resp_oid: str, resp_upn: str) -> bool:
     """
     cfg_oid, cfg_upn = (cfg_oid or "").strip().lower(), (cfg_upn or "").strip().lower()
     resp_oid, resp_upn = (resp_oid or "").strip().lower(), (resp_upn or "").strip().lower()
+    # เทียบเป็น bytes: compare_digest กับ str ที่ไม่ใช่ ASCII จะ raise TypeError
     if cfg_oid:
-        return bool(resp_oid) and hmac.compare_digest(cfg_oid, resp_oid)
+        return bool(resp_oid) and hmac.compare_digest(cfg_oid.encode("utf-8"), resp_oid.encode("utf-8"))
     # UPN fallback: ใช้ constant-time เทียบเช่นกัน (กัน timing side-channel ให้สม่ำเสมอ)
-    return _ALLOW_UPN_FALLBACK and bool(cfg_upn) and hmac.compare_digest(cfg_upn, resp_upn)
+    return (_ALLOW_UPN_FALLBACK and bool(cfg_upn)
+            and hmac.compare_digest(cfg_upn.encode("utf-8"), resp_upn.encode("utf-8")))
 
 
 def _resolve_role(rule: dict, *, resp_oid: str, resp_upn: str, escalated: bool = False):

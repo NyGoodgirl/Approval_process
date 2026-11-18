@@ -108,7 +108,7 @@ def main() -> int:
     token = _token(tenant, client_id, secret)
     H = {"Authorization": f"Bearer {token}"}
     roles = _roles(token)
-    print(f"Auth     : Graph app-only (client secret)")
+    print("Auth     : Graph app-only (client secret)")
     print(f"Roles    : {', '.join(roles) if roles else '(none in token)'}")
     print("-" * 60)
 

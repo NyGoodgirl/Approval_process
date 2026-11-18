@@ -327,7 +327,9 @@ def export_cycle(*, source_key: str, routing_value: str, cycle_id: str) -> dict:
 
     # ทำ Excel ในหน่วยความจำ
     file_bytes = build_xlsx(cols, rows)
-    file_name = f"{company_seg}_{cycle_seg}.xlsx"
+    # ใส่ source_key ในชื่อไฟล์ กัน 2 source ของบริษัทเดียวกันใน cycle เดียวกันเขียนทับกัน
+    source_seg = _safe_segment(source_key, "source_key")
+    file_name = f"{source_seg}_{company_seg}_{cycle_seg}.xlsx"
 
     # อัปขึ้น SharePoint {library}/{root}/{cycle}/{file} — Graph ก่อน ถ้าไม่ตั้งค่อย REST
     rel_path = f"{root_folder}/{cycle_seg}"

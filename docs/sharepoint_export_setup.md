@@ -4,7 +4,7 @@
 อัปขึ้น SharePoint แล้วใส่ลิงก์ในปุ่ม **View records / query** บนการ์ด
 
 ```
-{SP_SITE_URL}/{SP_DOC_LIBRARY}/{SP_ROOT_FOLDER}/{cycle}/{routing_value}_{cycle}.xlsx
+{SP_SITE_URL}/{SP_DOC_LIBRARY}/{SP_ROOT_FOLDER}/{cycle}/{source_key}_{routing_value}_{cycle}.xlsx
 ```
 
 ## พฤติกรรม

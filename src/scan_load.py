@@ -30,6 +30,7 @@ sys.path.insert(0, str(_SRC))
 
 from _db import connect  # noqa: E402
 from config_store import ConfigStore  # noqa: E402
+from error_text import safe_error  # noqa: E402
 
 _SCHEMA = os.environ.get("AZURE_SQL_SCHEMA", "approval")
 _STATUS = f"[{_SCHEMA}].[approval_status]"
@@ -333,7 +334,7 @@ def scan_load(cycle_id: str, cutoff: Optional[datetime] = None,
                     "result": "FAILED_EXCEPTION", "batch_key": None,
                     "started_at": _now_ict(), "src": 0, "active_before": 0,
                     "inserted": 0, "updated": 0, "deleted": 0, "nochange": 0,
-                    "error": f"{type(exc).__name__}: {exc}",
+                    "error": safe_error(exc),
                 }
             # เขียน audit log ทุก company ไม่ว่าผลเป็นอะไร
             try:
