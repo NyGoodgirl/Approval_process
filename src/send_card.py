@@ -271,6 +271,11 @@ def main() -> int:
     )
     import json
     print(json.dumps(result, ensure_ascii=False, indent=2))
+    if dry:
+        print("[WARN] --dry-run ไม่ได้ส่งการ์ด แต่บันทึกการ์ด PENDING + snapshot ลง DB แล้ว "
+              "send_monthly จะข้ามบริษัทนี้ของรอบนี้ "
+              "(การ์ดจะถึงผู้อนุมัติได้เมื่อหมดอายุแล้ว expire_and_resend ส่งใบใหม่ให้ หรือให้ผู้ดูแลลบแถว PENDING นี้)",
+              file=sys.stderr)
     return 0
 
 

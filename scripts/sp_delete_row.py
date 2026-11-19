@@ -1,4 +1,4 @@
-"""Delete rows of the SharePoint 'Approver Config' list: one row by item id, or every row of a source.
+"""Delete rows of the SharePoint 'Approver Config' list: one row by item id or company.
 
 Shows what it would delete first and deletes nothing without --yes. It refuses when any selected row
 is active, so a live approver cannot be removed by a typo. Deleting a row does NOT switch off its
@@ -7,8 +7,7 @@ approver and admin that were synced, which is the record of who they were.
 
   py scripts/sp_delete_row.py --item-id 47            # shows the row, deletes nothing
   py scripts/sp_delete_row.py --item-id 47 --yes
-  py scripts/sp_delete_row.py --source HR_POSITION --all            # shows every row of the source
-  py scripts/sp_delete_row.py --source HR_POSITION --all --yes
+  py scripts/sp_delete_row.py --company 0750          # the row of one company
 """
 from __future__ import annotations
 
@@ -24,16 +23,15 @@ from dotenv import load_dotenv  # noqa: E402
 
 load_dotenv(_ROOT / ".env")
 from setup_sharepoint_lists import Provisioner  # noqa: E402
-from sync_routing_from_sharepoint import COL_ACTIVE, COL_COMPANY, COL_SOURCE, _GRAPH  # noqa: E402
+from sync_routing_from_sharepoint import COL_ACTIVE, COL_COMPANY, _GRAPH  # noqa: E402
 
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
 ap.add_argument("--item-id", help="one row by its item id")
-ap.add_argument("--source", help="with --all: every row whose Source is this")
-ap.add_argument("--all", action="store_true", help="delete every row of --source")
+ap.add_argument("--company", help="the row of this company code")
 ap.add_argument("--yes", action="store_true", help="really delete")
 a = ap.parse_args()
-if bool(a.item_id) == bool(a.source and a.all):
-    raise SystemExit("give either --item-id N, or --source S --all")
+if bool(a.item_id) == bool(a.company):
+    raise SystemExit("give either --item-id N or --company C")
 
 p = Provisioner()
 name = os.environ.get("SP_APPROVER_LIST", "Approver Config").strip()
@@ -44,14 +42,14 @@ items = p.list_items(name)
 if a.item_id:
     rows = [it for it in items if str(it.get("id")) == str(a.item_id)]
 else:
-    rows = [it for it in items if str(it.get("fields", {}).get(COL_SOURCE, "")).strip() == a.source]
+    rows = [it for it in items if str(it.get("fields", {}).get(COL_COMPANY, "")).strip() == a.company]
 if not rows:
     raise SystemExit("no matching row")
 
 
 def label(it) -> str:
     f = it["fields"]
-    return (f"item {it.get('id')}: source={f.get(COL_SOURCE)!r} company={f.get(COL_COMPANY)!r} "
+    return (f"item {it.get('id')}: company={f.get(COL_COMPANY)!r} "
             f"active={f.get(COL_ACTIVE)}")
 
 

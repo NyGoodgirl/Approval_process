@@ -55,7 +55,7 @@
 | `retention_purge.py` ล้ม | collation conflict ใน snapshot purge (`cycle_id` ต่าง collation) ทำให้งาน retention รายวันน่าจะล้ม | แก้แล้ว ทดสอบด้วยข้อมูลจำลองผ่าน |
 | `approval_log` ขึ้น COMPLETED แม้ไม่ถูกนำไปใช้ | แถวของคนที่กดทีหลังดูเหมือนการตัดสินจริง ต้องดูผลที่ `approval_status` | ยังไม่แก้ (เสนอเพิ่มคอลัมน์ `outcome`) |
 | `responder_role` ค้าง | การส่งซ้ำรีเซ็ตแถวเป็น PENDING แต่ไม่ล้าง `responder_role` | ยังไม่แก้ |
-| dry-run ไม่ใช่ read-only | `expire_and_resend --dry-run` และ `escalate_to_admin --dry-run` ข้ามแค่การยิง PA แต่ย้ายสถานะและส่งใหม่ลง DB จริง | ยังไม่แก้ ระวังเมื่อใช้ |
+| dry-run ไม่ใช่ read-only | `expire_and_resend --dry-run` และ `escalate_to_admin --dry-run` ข้ามแค่การยิง PA แต่ย้ายสถานะและส่งใหม่ลง DB จริง | แก้แล้วสำหรับ `expire_and_resend` และ `escalate_to_admin`: `--dry-run` = ดูแผนเฉยๆ ไม่แก้ DB (ใช้ `--no-send` ถ้าต้องการแก้ DB แต่ไม่ยิง PA). `send_card --dry-run` ยังบันทึก PENDING + snapshot (มีคำเตือนตอนรัน) |
 | เวลาใน mock data เป็น UTC | tests และ sandbox ใช้เวลา UTC ขณะที่ระบบเก็บ ICT | แก้แล้ว (helper `scripts/_ict.py`) |
 
 ## 5. หมายเหตุสำคัญ

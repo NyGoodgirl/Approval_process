@@ -13,11 +13,10 @@ User แก้ List ──► sync (05:30) ──► ตรวจสอบ + ห
 
 สร้างอัตโนมัติด้วย `py scripts/setup_sharepoint_lists.py` (`--dry-run` เพื่อดูก่อน). รันซ้ำได้ ไม่ลบหรือทับของเดิม
 สคริปต์สร้าง List และเติมแถวเริ่มต้นจาก `routing_rule` + `data/Companycode-name.xlsx`.
-1 แถว = 1 บริษัทต่อ 1 source. ชื่อคอลัมน์ (internal name) ต้องตรงตามตารางนี้
+1 แถว = 1 บริษัท (ระบบหา source จาก Company + System ให้เอง ไม่มีช่อง Source). ชื่อคอลัมน์ (internal name) ต้องตรงตามตารางนี้
 
 | คอลัมน์ | ชนิด | ต้องกรอก | หมายเหตุ |
 |---|---|---|---|
-| `Source` | Choice | ใช่ | ค่าเดียวกับ `source_key` เช่น `HR_POSITION` |
 | `Company` | Single line text | ใช่ | Company code เช่น `0740` |
 | `CompanyName` | Single line text | ใช่ | ชื่อบริษัทเต็ม |
 | `ShortName` | Single line text | ไม่บังคับ | ชื่อย่อ |
@@ -28,7 +27,7 @@ User แก้ List ──► sync (05:30) ──► ตรวจสอบ + ห
 | `SyncStatus` | Single line text | ระบบเขียน | `OK` / `ERROR` |
 | `SyncMessage` | Single line text | ระบบเขียน | เหตุผลถ้า ERROR |
 
-กฎ: 1 แถวต่อคู่ (Source, Company), 1 owner และ 1 admin ต่อแถว, owner กับ admin ต้องเป็นคนละคน.
+กฎ: 1 แถวต่อบริษัท, 1 owner และ 1 admin ต่อแถว, owner กับ admin ต้องเป็นคนละคน.
 แนะนำให้ซ่อน `SyncStatus` / `SyncMessage` จากฟอร์มกรอก และให้ user แก้เฉพาะ 5 คอลัมน์แรก.
 เปิด Versioning ของ List ไว้ (List settings → Versioning) เพื่อดูย้อนหลังว่าใครแก้อะไร.
 
@@ -68,9 +67,9 @@ SYNC_ALLOWED_DOMAINS=metrosystems.co.th,scg.com           # ว่าง = ไ�
 
 แถวที่ไม่ผ่านจะ **ไม่แตะ `routing_rule`** (ใช้ค่าเดิมต่อ) และเขียนเหตุผลไว้ที่ `SyncMessage`:
 
-- ไม่ระบุ Source/Company/CompanyName/System หรือไม่มี Owner (System ต้องเป็น SAP หรือ NON_SAP)
-- Source ไม่อยู่ใน `source_registry`
-- (Source, Company) ซ้ำกันใน List (ปฏิเสธทุกแถวที่ซ้ำ)
+- ไม่ระบุ Company/CompanyName/System หรือไม่มี Owner (System ต้องเป็น SAP หรือ NON_SAP)
+- หา source ของบริษัทไม่ได้ หรือ source นั้นไม่อยู่ใน `source_registry`
+- Company ซ้ำกันใน List (ปฏิเสธทุกแถวที่ซ้ำ)
 - อีเมลผิดรูปแบบ หรือโดเมนไม่อยู่ใน `SYNC_ALLOWED_DOMAINS`
 - Owner = Admin
 - หาบุคคลไม่เจอใน Entra หรือบัญชีถูกปิด (เฉพาะเมื่อ `SYNC_ENTRA_LOOKUP=1`)

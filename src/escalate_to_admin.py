@@ -63,12 +63,15 @@ def _first_of_next_month(now: datetime) -> datetime:
 def escalate_to_admin(
     *, now_utc: Optional[Any] = None, lead_days: int = _DEFAULT_LEAD_DAYS,
     dry_run: bool = False, expiry_hours: int = 24,
-    source_key: Optional[str] = None, force: bool = False,
+    source_key: Optional[str] = None, force: bool = False, plan_only: bool = False,
 ) -> dict:
     """Escalate not-yet-escalated PENDING cards once within lead_days of the deadline.
 
     force=True skips the deadline check and escalates every eligible card now.
     Returns a summary with the deadline, window flag, and counts.
+
+    dry_run skips only the Power Automate call (the DB is still updated; tests rely on it).
+    plan_only changes nothing and just reports which cards would be escalated.
     """
     now = _parse_dt(now_utc) if now_utc is not None else datetime.now(timezone(timedelta(hours=7)))
     deadline = _first_of_next_month(now)
@@ -79,6 +82,7 @@ def escalate_to_admin(
     skipped_no_admin: List[dict] = []
     skipped_race: List[dict] = []
     errors: List[dict] = []
+    planned: List[dict] = []  # plan_only: ใบที่จะถูก escalate (ยังไม่ได้ทำจริง)
 
     conn = connect()
     try:
@@ -112,6 +116,11 @@ def escalate_to_admin(
                 skipped_no_admin.append({**key, "reason": "no_admin_in_routing_rule"})
                 print(f"SKIP (no admin): {cycle_id}/{request_id} "
                       f"[{row['source_key']}/{row['routing_value']}]")
+                continue
+
+            if plan_only:
+                planned.append({**key, "admin_upn": rule["admin_upn"]})
+                print(f"[PLAN] {cycle_id}/{request_id} v{card_version}: จะส่งต่อให้ admin {rule['admin_upn']}")
                 continue
 
             # มาร์ค escalated แบบ atomic กัน escalate ซ้ำและกันชนกับ callback
@@ -162,6 +171,9 @@ def escalate_to_admin(
             "skipped_race": len(skipped_race),
             "errors": len(errors),
             "dry_run": dry_run,
+            "plan_only": plan_only,
+            "planned": len(planned),
+            "planned_detail": planned,
             "escalated_detail": escalated,
             "skipped_no_admin_detail": skipped_no_admin,
             "error_detail": errors,
@@ -173,7 +185,9 @@ def escalate_to_admin(
 def main() -> int:
     ap = argparse.ArgumentParser(description="Escalate PENDING ให้ admin ก่อนวันที่ 1")
     ap.add_argument("--dry-run", action="store_true",
-                    help="ไม่ยิง Power Automate (mark escalated + register_send เท่านั้น)")
+                    help="ดูแผนเฉยๆ: บอกว่าใบไหนจะส่งต่อให้ admin โดยไม่แก้ DB และไม่ส่งอะไร")
+    ap.add_argument("--no-send", action="store_true",
+                    help="ทำงานจริงกับ DB (mark escalated + บันทึกการ์ดใหม่) แต่ไม่ยิง Power Automate — ใช้ทดสอบเท่านั้น")
     ap.add_argument("--now", default=None,
                     help="เวลาอ้างอิง ISO (เช่น 2026-11-30T12:00:00Z) — เริ่มต้น=ตอนนี้ UTC")
     ap.add_argument("--lead-days", type=int, default=_DEFAULT_LEAD_DAYS,
@@ -186,9 +200,9 @@ def main() -> int:
                     help="ข้ามเช็ค deadline — escalate ทันที (เทสต์/รันมือ)")
     args = ap.parse_args()
 
-    dry = args.dry_run or os.environ.get("DRY_RUN", "").strip() == "1"
+    plan = args.dry_run or os.environ.get("DRY_RUN", "").strip() == "1"
     summary = escalate_to_admin(
-        now_utc=args.now, lead_days=args.lead_days, dry_run=dry,
+        now_utc=args.now, lead_days=args.lead_days, dry_run=args.no_send, plan_only=plan,
         expiry_hours=args.expiry_hours, source_key=args.source_key, force=args.force,
     )
     import json

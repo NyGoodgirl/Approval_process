@@ -1,9 +1,9 @@
 """Create the one SharePoint list used for approver config (idempotent).
 
-  Approver Config : Source, Company, CompanyName, ShortName, System, DataOwnerEmail,
+  Approver Config : Company, CompanyName, ShortName, System, DataOwnerEmail,
                     AdminEmail, Active, SyncStatus, SyncMessage
 
-One row per source + company; everything a user edits lives in this single list.
+One row per company; everything a user edits lives in this single list.
 Existing lists are kept; only the list, missing columns and missing rows are added.
 Rows are seeded from the current approval.routing_rule joined to data/Companycode-name.xlsx
 (for company name, short name and SAP/NON_SAP). Nothing is overwritten.
@@ -31,7 +31,7 @@ sys.path.insert(0, str(_ROOT / "src"))
 
 from sync_routing_from_sharepoint import (  # noqa: E402
     COL_ACTIVE, COL_ADMIN, COL_COMPANY, COL_MASTER_NAME, COL_MASTER_SHORT,
-    COL_MASTER_SYSTEM, COL_OWNER, COL_SOURCE, COL_SYNC_MESSAGE, COL_SYNC_STATUS, Graph,
+    COL_MASTER_SYSTEM, COL_OWNER, COL_SYNC_MESSAGE, COL_SYNC_STATUS, Graph,
     _GRAPH)
 
 _XLSX = _ROOT / "data" / "Companycode-name.xlsx"
@@ -53,10 +53,8 @@ def _person(name: str, display: str, **extra: Any) -> dict:
                               "chooseFromType": "peopleOnly"}, **extra}
 
 
-def config_columns(sources: List[str]) -> List[dict]:
+def config_columns() -> List[dict]:
     return [
-        _choice(COL_SOURCE, "Source", sources, required=False,
-                description="เว้นว่างได้ ระบบหา source จาก Company และ System ให้เอง"),
         _text(COL_COMPANY, "Company", required=True,
               description="Company code เช่น 0740"),
         _text(COL_OWNER, "Data Owner Email", required=True,
@@ -158,9 +156,9 @@ def seed_config(p: Provisioner, list_id: str, name: str, dry: bool) -> None:
     backfill = []
     for it in p.list_items(name):
         f = it.get("fields", {})
-        key = (str(f.get(COL_SOURCE, "")).strip(), str(f.get(COL_COMPANY, "")).strip())
-        have.add(key)
-        m = master.get(key[1])
+        company = str(f.get(COL_COMPANY, "")).strip()
+        have.add(company)
+        m = master.get(company)
         if m and not f.get(COL_MASTER_SHORT) and m[COL_MASTER_SHORT]:
             backfill.append((it["id"], m[COL_MASTER_SHORT]))
     conn = connect()
@@ -176,8 +174,9 @@ def seed_config(p: Provisioner, list_id: str, name: str, dry: bool) -> None:
         m = master.get(company)
         if m is None:
             skipped.append(company)
-        elif (source, company) not in have:
-            todo.append((source, company, owner, admin, active, m))
+        elif company not in have:
+            have.add(company)  # one row per company, even when several rules exist for it
+            todo.append((company, owner, admin, active, m))
     print(f"  Approver Config: เพิ่ม {len(todo)} แถว จาก routing_rule"
           + (f" (ข้ามเพราะไม่มีชื่อบริษัทใน data/Companycode-name.xlsx: {', '.join(skipped)})" if skipped else ""))
     print(f"  เติม Short Name ให้แถวเดิม {len(backfill)} แถว")
@@ -186,10 +185,10 @@ def seed_config(p: Provisioner, list_id: str, name: str, dry: bool) -> None:
     for item_id, short in backfill:
         p.patch(f"{_GRAPH}/sites/{p.site_id}/lists/{list_id}/items/{item_id}/fields",
                 {COL_MASTER_SHORT: short})
-    for source, company, owner, admin, active, m in todo:
+    for company, owner, admin, active, m in todo:
         p.post(f"{_GRAPH}/sites/{p.site_id}/lists/{list_id}/items", {"fields": {
             "Title": f"{company} - {m[COL_MASTER_NAME]}",
-            COL_SOURCE: source, COL_COMPANY: company,
+            COL_COMPANY: company,
             COL_OWNER: (owner or "").strip(), COL_ADMIN: (admin or "").strip(),
             COL_ACTIVE: bool(active),
             COL_MASTER_NAME: m[COL_MASTER_NAME], COL_MASTER_SHORT: m[COL_MASTER_SHORT],
@@ -225,18 +224,6 @@ def read_companies() -> List[Dict[str, str]]:
     return out
 
 
-def source_keys() -> List[str]:
-    from _db import connect
-    conn = connect()
-    try:
-        cur = conn.cursor()
-        cur.execute("SELECT source_key FROM [approval].[source_registry] WHERE active = 1 "
-                    "ORDER BY source_key")
-        return [r[0] for r in cur.fetchall()]
-    finally:
-        conn.close()
-
-
 def main() -> int:
     ap = argparse.ArgumentParser(description="สร้าง SharePoint List สำหรับ approver config")
     ap.add_argument("--dry-run", action="store_true", help="แสดงสิ่งที่จะทำ ไม่สร้างจริง")
@@ -245,13 +232,12 @@ def main() -> int:
     config_name = os.environ.get("SP_APPROVER_LIST", "Approver Config").strip()
     try:
         p = Provisioner()
-        sources = source_keys()
-        print(f"site: {os.environ.get('SP_SITE_URL')}  (sources: {', '.join(sources)})")
-        config_id = ensure_list(p, config_name, config_columns(sources), args.dry_run)
+        print(f"site: {os.environ.get('SP_SITE_URL')}")
+        config_id = ensure_list(p, config_name, config_columns(), args.dry_run)
         if config_id:
             if not args.dry_run:
                 relax_title(p, config_id)
-            sync_column_settings(p, config_id, config_columns(sources), args.dry_run)
+            sync_column_settings(p, config_id, config_columns(), args.dry_run)
             retire_person_columns(p, config_id, config_name, args.dry_run)
             seed_config(p, config_id, config_name, args.dry_run)
     except Exception as exc:  # noqa: BLE001

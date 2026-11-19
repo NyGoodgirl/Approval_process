@@ -69,7 +69,7 @@ merge อ่านจาก snapshot เสมอ ไม่อ่าน `hr` ส
 
 ### 5.1 ปกติ: ไม่ต้องทำเอง (user ใส่แค่บริษัทใน SharePoint List)
 
-ช่อง `Source` ใน List เว้นว่างได้ user ใส่แค่ Company, System (SAP / NON_SAP), CompanyName และอีเมลผู้อนุมัติ
+List ไม่มีช่อง Source user ใส่แค่ Company, System (SAP / NON_SAP), CompanyName และอีเมล Owner (กับ Admin ถ้ามี)
 งาน sync (รายวัน 05:30) จะ
 1. หา source ที่ถือบริษัทนั้น โดยอ่านค่า `company_code` ที่มีจริงใน view ของ `hr` ที่ชื่อตามแบบแผน (`src/source_discovery.py`)
    - `hr.v_sap_<บริษัท>` เป็น source `SAP_<บริษัท>` คีย์ `personnel_number`
@@ -80,8 +80,8 @@ merge อ่านจาก snapshot เสมอ ไม่อ่าน `hr` ส
 3. สร้าง rule ของ (source, บริษัท) และเขียนผลกลับที่ช่อง Sync Message เช่น `synced; Source=SAP_0750`
 
 ปฏิเสธแถว (ไม่แตะ rule) พร้อมเหตุผลใน Sync Message เมื่อ: ไม่พบข้อมูลบริษัทใน `hr` (พิมพ์ผิด/เลือก System ผิด/ข้อมูลยังไม่เข้า),
-บริษัทพบในหลาย source (ต้องระบุ Source เอง), คอลัมน์ของ view ไม่ตรงกับตาราง, หรือ source นั้นถูกปิดไว้ใน registry (`active = 0`)
-แถวที่ระบุ `Source` เองยังทำงานเหมือนเดิม ปิดการลงทะเบียนอัตโนมัติด้วย `py src/sync_routing_from_sharepoint.py --no-auto-register`
+บริษัทพบในหลาย source (ดีไซน์ไม่ให้เกิด ต้องแก้ข้อมูลใน `hr`), คอลัมน์ของ view ไม่ตรงกับตาราง, หรือ source นั้นถูกปิดไว้ใน registry (`active = 0`)
+ปิดการลงทะเบียนอัตโนมัติได้ด้วย `py src/sync_routing_from_sharepoint.py --no-auto-register`
 
 ### 5.2 ลงทะเบียนมือ (view ที่ชื่อไม่ตรงแบบแผน หรือใช้คีย์อื่น)
 
@@ -93,15 +93,15 @@ py scripts/register_wide_source.py --source-key NON_SAP_XXXX --system NON_SAP --
 py scripts/register_wide_source.py --source-key NON_SAP_XXXX --system NON_SAP --view hr.v_non_sap_xxxx --id-col scg_employee_id
 #    SAP ทุกบริษัทพร้อมกัน: py scripts/register_sap_companies.py
 
-# 2) เพิ่มแถวผู้อนุมัติใน SharePoint List (เพิ่มตัวเลือก Source ให้ด้วยถ้ายังไม่มี)
-py scripts/sp_add_source_row.py --source NON_SAP_XXXX --company 6590 --owner someone@company.com --dry-run
+# 2) เพิ่มแถวผู้อนุมัติใน SharePoint List
+py scripts/sp_add_company_row.py --company 6590 --owner someone@company.com --dry-run
 
 # 3) sync เข้า routing_rule
 py src/sync_routing_from_sharepoint.py --dry-run
 py src/sync_routing_from_sharepoint.py
 ```
 
-ปิด/เปิดผู้อนุมัติของบริษัท: `py scripts/sp_set_active.py --source X --company C --no|--yes` แล้ว sync อีกครั้ง
+ปิด/เปิดผู้อนุมัติของบริษัท: `py scripts/sp_set_active.py --company C --no|--yes` แล้ว sync อีกครั้ง
 
 ## 6. เมื่อ `hr` เพิ่มหรือลบคอลัมน์
 
@@ -138,8 +138,8 @@ ALTER TABLE dbo.non_sap_target                 ADD [new_column] NVARCHAR(4000) N
 |---|---|
 | `scripts/gen_wide_ddl.py` | สร้างไฟล์ `sql/wide_<shape>.sql` จากโครงสร้างของ `hr` (ไม่รันบน DB) |
 | `scripts/register_wide_source.py`, `register_sap_companies.py` | ลงทะเบียน source (ตรวจก่อน มี `--dry-run`) |
-| `scripts/sp_add_source_row.py`, `sp_set_active.py`, `sp_delete_row.py` | เพิ่ม / เปิด-ปิด / ลบแถวใน SharePoint List (ลบได้เฉพาะแถวที่ปิดอยู่) |
-| `scripts/sp_make_source_optional.py` | ทำให้ช่อง Source ใน List เว้นว่างได้ (ทำไปแล้ว) |
+| `scripts/sp_add_company_row.py`, `sp_set_active.py`, `sp_set_admin.py`, `sp_delete_row.py` | เพิ่ม / เปิด-ปิด / ตั้ง admin / ลบแถวใน SharePoint List (ลบได้เฉพาะแถวที่ปิดอยู่) |
+| `scripts/sp_seed_companies.py` | ใส่ทุกบริษัทจาก `data/Companycode-name.xlsx` ลง List เป็นแถวปิด (ข้ามบริษัทที่มีแถวแล้ว) |
 | `src/source_discovery.py`, `src/source_registration.py` | หา source จากบริษัท / ตรวจและลงทะเบียน source (ใช้ใน sync) |
 | `scripts/unregister_unused_source.py` | ถอนการลงทะเบียน source ที่ยังไม่มีอะไรอ้างอิง (ปฏิเสธถ้ามี rule/การ์ด/ข้อมูล) |
 | `scripts/expire_pending_of_source.py` | มาร์คการ์ด PENDING ของ source หนึ่งเป็น EXPIRED โดยไม่ resend (ใช้ตอนเลิกใช้ source) |
@@ -183,7 +183,7 @@ py sandbox/_verify_excel_export.py           # ไฟล์ Excel (ในหน�
 ```
 py scripts/register_wide_source.py --source-key SAP_0999 --system SAP --view hr.v_sap_0999 --id-col personnel_number --dry-run
 py scripts/register_wide_source.py --source-key SAP_0999 --system SAP --view hr.v_sap_0999 --id-col personnel_number
-py scripts/sp_add_source_row.py --source SAP_0999 --company 0999 --owner owner@company.com   # เพิ่มตัวเลือก Source + แถวใน List
+py scripts/sp_add_company_row.py --company 0999 --owner owner@company.com   # เพิ่มแถวใน List
 ```
 
 ### ลดบริษัท (เลิกส่งการ์ด)
@@ -191,7 +191,7 @@ py scripts/sp_add_source_row.py --source SAP_0999 --company 0999 --owner owner@c
 
 | ต้องการ | ทำอย่างไร | ผลกับข้อมูลใน target |
 |---|---|---|
-| หยุดส่งการ์ดบริษัทนี้ | `Active = No` ใน List แล้ว sync (`py scripts/sp_set_active.py --source S --company C --no`) | ไม่เปลี่ยน แถวเดิมยังเป็น ACTIVE |
+| หยุดส่งการ์ดบริษัทนี้ | `Active = No` ใน List แล้ว sync (`py scripts/sp_set_active.py --company C --no`) | ไม่เปลี่ยน แถวเดิมยังเป็น ACTIVE |
 | ปิดบริษัทจริง (ข้อมูลใน target ถูกมาร์ค DELETED พร้อมประวัติ) | ตั้ง `closed_from_cycle` (ดูด้านล่าง) | ทุกแถว ACTIVE ถูกปิดและเพิ่มแถว DELETED ประวัติเก่ายังอยู่ |
 
 ปิดบริษัทจริงทำเป็นลำดับนี้ (ไม่มีช่องใน List ต้องรัน SQL เอง และ **งานปิดจะทำเฉพาะ rule ที่ยัง active อยู่**

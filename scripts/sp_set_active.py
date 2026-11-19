@@ -3,9 +3,9 @@
 Changes only the Active column, only on the rows it names. Run sync_routing_from_sharepoint.py
 afterwards to copy the change into routing_rule.
 
-  py scripts/sp_set_active.py --source NON_SAP_UPPC --company 6590 --no  [--dry-run]
-  py scripts/sp_set_active.py --source NON_SAP_UPPC --company 6590 --yes
-  py scripts/sp_set_active.py --source HR_POSITION --all-companies --no   # every row of that source
+  py scripts/sp_set_active.py --company 6590 --no  [--dry-run]
+  py scripts/sp_set_active.py --company 6590 --yes
+  py scripts/sp_set_active.py --all-companies --no   # every row of the list
 """
 from __future__ import annotations
 
@@ -21,12 +21,11 @@ from dotenv import load_dotenv  # noqa: E402
 
 load_dotenv(_ROOT / ".env")
 from setup_sharepoint_lists import Provisioner  # noqa: E402
-from sync_routing_from_sharepoint import COL_ACTIVE, COL_COMPANY, COL_SOURCE, _GRAPH  # noqa: E402
+from sync_routing_from_sharepoint import COL_ACTIVE, COL_COMPANY, _GRAPH  # noqa: E402
 
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
-ap.add_argument("--source", required=True)
 ap.add_argument("--company", help="one company code")
-ap.add_argument("--all-companies", action="store_true", help="every row of the source")
+ap.add_argument("--all-companies", action="store_true", help="every row of the list")
 g = ap.add_mutually_exclusive_group(required=True)
 g.add_argument("--yes", action="store_true")
 g.add_argument("--no", action="store_true")
@@ -45,8 +44,6 @@ new = bool(a.yes)
 
 def wanted(it) -> bool:
     f = it.get("fields", {})
-    if str(f.get(COL_SOURCE, "")).strip() != a.source:
-        return False
     return a.all_companies or str(f.get(COL_COMPANY, "")).strip() == a.company
 
 
@@ -54,13 +51,13 @@ hits = [it for it in p.list_items(name) if wanted(it)]
 if not hits:
     raise SystemExit("no matching row")
 if a.company and len(hits) != 1:
-    raise SystemExit(f"expected exactly 1 row for {a.source}/{a.company}, found {len(hits)}")
+    raise SystemExit(f"expected exactly 1 row for company {a.company}, found {len(hits)}")
 
 changed = 0
 for item in hits:
     f = item["fields"]
     cur_val = bool(f.get(COL_ACTIVE))
-    label = f"item {item['id']} {a.source}/{str(f.get(COL_COMPANY, '')).strip()}"
+    label = f"item {item['id']} company {str(f.get(COL_COMPANY, '')).strip()}"
     if cur_val == new:
         print(f"{label}: already {new}, skipped")
         continue

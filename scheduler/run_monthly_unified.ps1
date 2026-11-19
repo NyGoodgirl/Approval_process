@@ -69,7 +69,8 @@ $ExitCode = $LASTEXITCODE
 
 switch ($ExitCode) {
     0 { Write-Host "scan_unified (cycle $Cycle) OK. log: $LogFile" }
-    default { Write-Warning "scan_unified (cycle $Cycle) มี merge/closure ที่ fail (exit $ExitCode) — ตรวจ log + scan_load_log. log: $LogFile" }
+    2 { Write-Warning "scan_unified (cycle $Cycle) merge สำเร็จ แต่ snapshot รายเดือนถูก BLOCKED (ข้อมูลยังไม่ครบ) — ดูบริษัทที่ขาดใน log แล้วตามงานหรือรัน snapshot_unified.py --force. log: $LogFile" }
+    default { Write-Warning "scan_unified (cycle $Cycle) มี merge/closure/snapshot ที่ fail (exit $ExitCode) — ตรวจ log + scan_load_log. log: $LogFile" }
 }
 
 exit $ExitCode

@@ -223,7 +223,7 @@ py -m uvicorn callback_app:app --app-dir src --host 0.0.0.0 --port 8080
 
 ### Flow 4 — expire + resend (รายวัน)
 ```powershell
-py src/expire_and_resend.py --dry-run                 # ดูว่าใบไหนจะหมดอายุ
+py src/expire_and_resend.py --dry-run                 # ดูแผนเฉยๆ (ไม่แก้ DB ไม่ส่งอะไร) ใช้ --no-send ถ้าต้องการให้แก้ DB แต่ไม่ยิง PA
 py src/expire_and_resend.py                           # ยิง PA จริง (resend v+1)
 py src/expire_and_resend.py --source-key HR_POSITION  # จำกัดเฉพาะ source
 ```

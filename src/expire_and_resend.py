@@ -15,7 +15,9 @@ it (no point emailing about a cycle that already loaded). Such a card stays
 EXPIRED for good -- that lingering EXPIRED is the signal that a source was never
 actioned for its whole cycle. Still manually resubmittable like any EXPIRED.
 
-Run: py src/expire_and_resend.py [--dry-run] [--now 2026-11-02T00:05:00Z]
+Run: py src/expire_and_resend.py [--dry-run | --no-send] [--now 2026-11-02T00:05:00Z]
+  --dry-run  show the plan only; nothing is written or sent
+  --no-send  do everything except the Power Automate call (testing only)
 """
 
 from __future__ import annotations
@@ -77,13 +79,17 @@ def _cycle_cutoff(cycle_id: str) -> Optional[datetime]:
 
 def expire_and_resend(
     *, now_utc: Optional[Any] = None, dry_run: bool = False,
-    expiry_hours: int = 24, source_key: Optional[str] = None,
+    expiry_hours: int = 24, source_key: Optional[str] = None, plan_only: bool = False,
 ) -> dict:
     """Expire overdue PENDING cards and resend each with card_version bumped.
 
     now_utc defaults to the current time; pass it to test against a fixed clock.
     source_key limits the run to one source; None covers every source. Returns a
     summary with counts for checked, expired, resent, skipped, and errors.
+
+    dry_run skips only the Power Automate call: cards are still moved to EXPIRED and the
+    new version is written to the DB (tests rely on this). plan_only changes nothing at
+    all and just reports which cards would be expired, resent, or lapsed.
     """
     now = _parse_dt(now_utc) if now_utc is not None else datetime.now(timezone(timedelta(hours=7)))
     conn = connect()
@@ -93,6 +99,7 @@ def expire_and_resend(
     skipped_not_due: List[dict] = []
     skipped_race: List[dict] = []
     errors: List[dict] = []
+    planned: List[dict] = []  # plan_only: ใบที่จะถูกจัดการ (ไม่ได้ทำจริง)
     try:
         store = ApprovalStatusStore(conn, _STATUS_TABLE)
         pending = store.list_pending(source_key=source_key)
@@ -115,6 +122,15 @@ def expire_and_resend(
             expires_at = _parse_dt(exp_raw)
             if now < expires_at:
                 skipped_not_due.append({**key, "expires_at": expires_at.isoformat()})
+                continue
+
+            if plan_only:
+                # แค่รายงาน ไม่แตะ DB และไม่ส่งอะไรเลย
+                cutoff = _cycle_cutoff(cycle_id)
+                will_lapse = cutoff is not None and now >= cutoff
+                planned.append({**key, "action": "EXPIRE" if will_lapse else "EXPIRE_AND_RESEND"})
+                print(f"[PLAN] {cycle_id}/{request_id} v{card_version}: "
+                      f"{'EXPIRE (ข้ามเดือน ไม่ resend)' if will_lapse else f'EXPIRE แล้ว resend เป็น v{card_version + 1}'}")
                 continue
 
             # หมดอายุแล้ว มาร์คเป็น EXPIRED แบบ atomic
@@ -181,6 +197,9 @@ def expire_and_resend(
             "skipped_race": len(skipped_race),
             "errors": len(errors),
             "dry_run": dry_run,
+            "plan_only": plan_only,
+            "planned": len(planned),
+            "planned_detail": planned,
             "now_utc": now.isoformat(),
             "resent_detail": resent,
             "lapsed_detail": lapsed,
@@ -194,7 +213,10 @@ def expire_and_resend(
 def main() -> int:
     ap = argparse.ArgumentParser(description="งานรายวัน expire + resend (Flow 4)")
     ap.add_argument("--dry-run", action="store_true",
-                    help="ไม่ยิง Power Automate (mark EXPIRED + register_send เท่านั้น)")
+                    help="ดูแผนเฉยๆ: บอกว่าใบไหนจะหมดอายุ/ส่งใหม่ โดยไม่แก้ DB และไม่ส่งอะไร")
+    ap.add_argument("--no-send", action="store_true",
+                    help="ทำงานจริงกับ DB (mark EXPIRED + บันทึกการ์ดใบใหม่) แต่ไม่ยิง Power Automate — "
+                         "ใช้ทดสอบเท่านั้น การ์ดใบเก่าจะใช้ไม่ได้และใบใหม่ไม่ถึงผู้อนุมัติ")
     ap.add_argument("--now", default=None,
                     help="เวลาอ้างอิง ISO (เช่น 2026-11-02T00:05:00Z) — เริ่มต้น=ตอนนี้ UTC")
     ap.add_argument("--expiry-hours", type=int, default=24,
@@ -203,8 +225,8 @@ def main() -> int:
                     help="ประมวลผลเฉพาะ source_key นี้ (เริ่มต้น=ทุก source)")
     args = ap.parse_args()
 
-    dry = args.dry_run or os.environ.get("DRY_RUN", "").strip() == "1"
-    summary = expire_and_resend(now_utc=args.now, dry_run=dry,
+    plan = args.dry_run or os.environ.get("DRY_RUN", "").strip() == "1"
+    summary = expire_and_resend(now_utc=args.now, dry_run=args.no_send, plan_only=plan,
                                 expiry_hours=args.expiry_hours,
                                 source_key=args.source_key)
     import json

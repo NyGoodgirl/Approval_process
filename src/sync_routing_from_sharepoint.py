@@ -181,7 +181,7 @@ def validate_items(
             reject("ต้องระบุ Source หรือเว้นว่างให้ระบบหาจาก Company (ต้องมี System)")
             continue
         if seen[(source, company)] > 1:
-            reject("มีแถว Source+Company ซ้ำใน List (ต้องเหลือแถวเดียว)")
+            reject("มีแถว Company ซ้ำใน List (ต้องเหลือแถวเดียวต่อบริษัท)")
             continue
         if source not in known_sources:
             reject(f"ไม่พบ Source นี้ใน source_registry ({source})")

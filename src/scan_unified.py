@@ -204,8 +204,13 @@ def main() -> int:
     r = scan_unified(a.cycle, cutoff=cutoff, dry_run=a.dry_run,
                      do_snapshot=not a.no_snapshot)
     print(json.dumps(r, ensure_ascii=False, indent=2, default=str))
-    # exit 1 ถ้ามีอะไร fail ให้ scheduler จับได้
-    return 1 if r.get("any_fail") else 0
+    # exit code ให้ scheduler จับได้: 1 = merge/closure/snapshot ล้ม, 2 = snapshot ถูก BLOCKED
+    # (ข้อมูลยังไม่ครบ ต้องตามงานหรือสั่ง --force), 0 = เรียบร้อย
+    if r.get("any_fail"):
+        return 1
+    if r.get("snapshots"):
+        return snap.worst_exit_code(r["snapshots"])
+    return 0
 
 
 if __name__ == "__main__":

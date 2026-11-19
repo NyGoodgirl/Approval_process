@@ -223,7 +223,7 @@ SELECT * FROM ops.v_source_sla_history WHERE days_over_sla > 0 ORDER BY days_ove
 ## 4. expire + resend — ทุกวัน (Flow 4)
 
 ```powershell
-py src\expire_and_resend.py --dry-run                 # ดูว่าใบไหนจะหมดอายุ
+py src\expire_and_resend.py --dry-run                 # ดูแผนเฉยๆ (ไม่แก้ DB ไม่ส่งอะไร) ใช้ --no-send ถ้าต้องการให้แก้ DB แต่ไม่ยิง PA
 py src\expire_and_resend.py                           # EXPIRED ใบเก่า + ส่งการ์ดใหม่ (ยิง PA จริง)
 py src\expire_and_resend.py --source-key HR_POSITION  # จำกัดเฉพาะ source
 ```
