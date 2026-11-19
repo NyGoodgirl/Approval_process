@@ -1,289 +1,195 @@
-# Design: โหลดข้อมูลเข้า Target หลัง Approve (Scan วันที่ 1)
+# Design: โหลดข้อมูลเข้า Target หลัง Approve (scan วันที่ 1) และ snapshot รายเดือน
 
-> concept = เก็บทุกเวอร์ชัน (versioned/history, append-only) + track การลบ (ไม่ใช้คำว่า SCD2)
+ตรงกับโค้ดปัจจุบัน: `src/scan_unified.py` (ตัวคุม), `src/unified_load.py` (`merge_one`, `run_closures`),
+`src/wide_merge.py` (3 ขั้น SCD2 แบบ WIDE), `src/snapshot_unified.py` (snapshot รายเดือน).
+ตาราง/คอลัมน์ ดู `docs/wide_layout.md` · ขั้นตอนระดับ flow ดู `docs/flow_reference.md`
 
----
-
-## 0. ข้อกำหนด & ข้อจำกัด (อ่านก่อน)
-
-**ข้อกำหนด (lock แล้ว):**
-- **1 request = 1 company** (ตรงกับ 1 การ์ด = 1 company) — ทุก logic ตั้งบนสมมติฐานนี้
-- **1 company มี APPROVED รอโหลดได้ไม่เกิน 1 request ต่อรอบ (cycle):**
-  - company เดียวส่งได้หลาย request/เดือน แต่ที่ "รอโหลด" ในรอบเดียวกันต้องมีอันเดียว
-  - ถ้า scan เจอ > 1 (company เดียว, cycle เดียว, APPROVED) → โหลดอันที่ **approve ล่าสุด**
-    (responded_at มากสุด), อันอื่น → `load_status = SUPERSEDED` (ไม่โหลด กัน valid_from=valid_to ชนกัน)
-- **cut-off:** วันที่ 1 เวลา **00:00 เวลาไทย (UTC+7)** → เก็บ/เทียบเป็นเวลาไทย (ICT) เทียบกับ `responded_at`, ใช้ strict `<`
-- **scan รันทีละตัว (single instance)** — ห้ามรันซ้อน (prod แนะนำ `sp_getapplock` ต่อ company)
-
-**ข้อจำกัด POC:**
-- **Snapshot:** ข้อตกลงคือโหลด "ข้อมูล ณ **ตอนส่งการ์ด**" (= ที่ผู้อนุมัติเห็น) แต่ POC อ่าน **source สด**
-  ตอนวันที่ 1 → ข้อมูลอาจไม่ตรงที่ approver เห็น. **แผน prod:** freeze snapshot ตอนส่งการ์ด
-  ลง staging table ต่อ cycle แล้ว scan อ่านจาก staging (logic ไม่เปลี่ยน แค่เปลี่ยนที่อ่าน)
-- **source ว่าง = บริษัทปิดจริง:** guard "source ว่าง -> หยุด" ทำให้บริษัทที่ปิดจริง (ไม่มีพนักงานแล้ว)
-  **ไม่ถูกมาร์ค DELETED อัตโนมัติ** — ต้อง manual จัดการ
-- **ตัวคั่น hash `|`:** ถ้าข้อมูลมี `|` อาจชนกัน (โอกาสต่ำสำหรับชื่อพนักงาน) — ยอมรับเป็นข้อจำกัด
+> เวอร์ชันเดิมของเอกสารนี้อธิบาย `scan_load.py` + `dbo.hr_position_target` (อ่าน source สด, key = `position_id`).
+> ทั้งหมดนั้นเลิกใช้แล้ว เหลือเป็น legacy ดูหัวข้อสุดท้าย
 
 ---
 
-## 1. ภาพรวม flow (ต่อ request = ต่อ company)
+## 0. ข้อกำหนดและข้อจำกัด
+
+- **1 การ์ด = 1 บริษัท = 1 (source_key, company)**; unique index `UX_status_one_card_per_company` (`cycle_id`, `source_key`, `routing_value`) กันการ์ดซ้ำในรอบเดียว
+- **merge อ่านจาก snapshot ตอนส่งการ์ด** (`card_version` ที่ถูก APPROVE) ไม่อ่าน `hr` สด → ข้อมูลที่เปลี่ยนใน `hr` หลังส่งการ์ดไม่เข้ารอบนั้น
+- **ถ้าบริษัทมีหลายการ์ด APPROVED ที่ยังไม่โหลดในรอบเดียวกัน** (ปกติไม่เกิดเพราะ unique index) เลือกใบ `responded_at` ล่าสุด (เท่ากันใช้ `card_version` สูงกว่า) ใบอื่น → `load_status = SUPERSEDED`
+- **cutoff:** `--cutoff` (ISO, ต้องมี offset) เทียบกับ `responded_at` แบบ `<`; ไม่ระบุ = ตอนนี้ (ICT). ค่าที่ไม่มี offset จะถูกตีความเป็นเวลาของเครื่องที่รัน
+- **รันทีละ (source, company) ต่อ transaction** และกันรันซ้อนด้วย `sp_getapplock` ชื่อ `NSMERGE_<source_key>_<company>` (รอ 10 วินาที, ขอไม่ได้ → `FAILED_LOCK`)
+- **ไม่มี cancel หลังโหลด:** flow cancel ถูกถอดออกแล้ว (`approval_status.status` มีแค่ PENDING/APPROVED/REJECTED/EXPIRED). การย้อนข้อมูลที่โหลดแล้วเป็นงานมือ
+- **แถวออกจากสถานะ ACTIVE ได้ 3 ทาง:** hash เปลี่ยน (ปิดเวอร์ชันเก่า), หายจาก snapshot (มาร์ค DELETED), หรือปิดบริษัท (closure)
+
+---
+
+## 1. ภาพรวม (ต่อ 1 บริษัทที่ APPROVED)
 
 ```
-กด Approve → status = APPROVED (ยังไม่โหลด)
-                     │  วันที่ 1 00:00 (+07)
-                     ▼
-  scan_load (ต่อ company, รันทีละตัว):
-   -1. ถ้า company มี APPROVED รอโหลด > 1 request ในรอบ -> เลือก approve ล่าสุด,
-       อันอื่น load_status=SUPERSEDED
-   0. เช็ค idempotent จาก status: load_status=LOADED แล้ว -> ข้าม
-   1. guard: source company ว่าง -> หยุด (SKIPPED_EMPTY_SOURCE)
-   2. guard: key ซ้ำใน source -> หยุด (FAILED: DUPLICATE_KEY)
-   3. เทียบ source vs target(is_active=1 ทุก row_state) ด้วย row_hash
-   4. guard: delete เกินเกณฑ์ (>20% AND >10 แถว) -> FAILED รอคนตรวจ
-   5. ทำ INSERT/UPDATE/DELETE/RE-APPEAR ใน 1 transaction
-   6. อัปเดต status (load_batch_key, loaded_at, load_status=LOADED) ใน transaction เดียวกัน
-   7. commit (target + status พร้อมกัน)
+การ์ด APPROVED (cycle YYYY-MM)  ──วันที่ 1 03:00──►  scan_unified --cycle YYYY-MM
+   merge_one(source, company, cycle, card_version):
+     1 cfg: source_registry.active=1 และ routing_rule.active=1   ไม่ผ่าน -> NO_CONFIG
+     2 ตาราง snapshot/target ของระบบ (SAP/NON_SAP) คอลัมน์ตรงกัน   ไม่ตรง -> NO_CONFIG
+     3 applock                                                    ขอไม่ได้ -> FAILED_LOCK
+     4 cycle guard: cycle < last_cycle_id                          -> REJECTED_OLDER_CYCLE
+     5 snapshot header ต้องมี (cycle, source, company, card_version)  ไม่มี -> FAILED_NO_SNAPSHOT
+     6 COUNT(rows) ต้องเท่ากับ header.row_count                       ไม่เท่า -> FAILED_SNAPSHOT_INCOMPLETE
+     7 DQ: company_code/business_key เป็น NULL หรือ business_key ซ้ำ  -> FAILED_DQ
+     8 snapshot ว่าง (0 แถว)                                         -> SKIPPED_EMPTY_SOURCE (ไม่แตะ target)
+     9 delete threshold                                             -> FAILED_DELETE_THRESHOLD
+    10 SCD2 3 ขั้น (ดู §4) + upsert ops.source_load_status + เขียน scan_load_log + COMMIT
 ```
 
----
-
-## 2. Business key = config (รายการคอลัมน์)
-
-- business key = **(company_code, <id_col จาก config>)** · POC default id_col = `position_id`
-- POC อ่าน id_col จาก `source_registry.id_col` (มีอยู่แล้ว) — key เดียว ตัวเดียวพอสำหรับ POC
-  (รองรับหลายคอลัมน์ในอนาคตได้ แต่ POC นี้ fix 1 คอลัมน์ กัน over-engineer)
-
-### source table ต้องรองรับ multi-company
-- **source PK เปลี่ยนเป็น (company_code, position_id)** — เดิม PK = position_id เดี่ยว ซึ่ง
-  (1) ไม่ตรงกับ key ฝั่ง target (2) เทส cross-company ไม่ได้ (3) position_id ซ้ำข้าม company ไม่ได้
-- seed **อย่างน้อย 2 company** (1000, 2000) โดยมี position_id ซ้ำกันข้าม company สัก 1 ตัว
-  → เทส "delete ของ company หนึ่งไม่ไปแตะ company อื่น" (ความปลอดภัยหลักของ delete detection)
-- เพิ่ม index บน `company_code` (scan filter ด้วยคอลัมน์นี้ทุกรอบ)
+ทุก guard ที่ล้มจะ rollback และไม่แตะ target. `FAILED_*` เขียนแถวใน `scan_load_log` และตั้ง `ops.source_load_status.last_result`/`last_attempt_at`
+(เก็บ `last_loaded_at`/`active_rows` ครั้งที่สำเร็จล่าสุดไว้) ทำให้ `ops.v_source_freshness` ขึ้น `FAILING`. `NO_CONFIG` และ `REJECTED_OLDER_CYCLE` เขียนแค่ `scan_load_log`
+(ไม่ทำให้ freshness ขึ้น FAILING). exception ที่ไม่คาดคิด → `FAILED_EXCEPTION` พร้อม `error_message` = ชื่อ class + SQLSTATE เท่านั้น (ไม่เก็บค่าข้อมูล)
 
 ---
 
-## 3. Target table — `dbo.hr_position_target`
+## 2. Business key และตารางปลายทาง
 
-คอลัมน์ตรง source จริง (`dbo.hr_position`: position_id, employee_name, company_code, employee_status, effective_date)
+- business key = (`source_key`, `company_code`, `business_key`) โดย `business_key` มาจากคอลัมน์ `source_registry.id_col`
+  (`scg_employee_id` สำหรับ `NON_SAP_<NAME>`, `personnel_number` สำหรับ `SAP_<code>`) ตอน clone (`LTRIM/RTRIM`)
+- ปลายทางเลือกตามระบบของบริษัท (`routing_rule.source_system` ถ้าไม่ตั้งใช้ของ `source_registry`): `dbo.non_sap_target` หรือ `dbo.sap_target`
+  (ชื่อกำหนดที่ `src/wide_layout.py` `TABLES`); SAP ทุกบริษัทลงตารางเดียว แยกกันด้วย `source_key`
+- คอลัมน์ข้อมูล = ทุกคอลัมน์ของ `hr` ยกเว้น `company_code`, `_log_id`, `_load_at` (non-SAP 69, SAP 312) + คอลัมน์ควบคุม
+  `row_sk, source_key, company_code, business_key, row_hash, valid_from, valid_to, is_active, row_state, source_system, cycle_id, request_id, load_batch_key, loaded_at, source_as_of, deleted_at`
+- unique index `UQ_<target>_active` บน (`source_key`, `company_code`, `business_key`) `WHERE is_active = 1` → 1 key มีเวอร์ชัน active ได้แถวเดียว
+- `valid_from` / `valid_to` = **เวลา job รันจริง** (datetime, ICT) ไม่ใช่วันที่ 1 ของ cycle; `loaded_at` = เวลาที่ insert; `source_as_of` = `_load_at` ของ `hr` ที่ติดมากับ snapshot;
+  `load_batch_key` = `cycle:source_key:company`
 
-| คอลัมน์ | ชนิด | ความหมาย |
-|---|---|---|
-| `row_sk` | BIGINT IDENTITY | surrogate key (atomic) |
-| `company_code` | NVARCHAR | key part (= routing_value) |
-| `position_id` | NVARCHAR | key part (= key_cols default) |
-| `employee_name` | NVARCHAR | ข้อมูล |
-| `employee_status` | NVARCHAR | ข้อมูล |
-| `effective_date` | DATE | **วันที่ทางธุรกิจจาก source** (ไม่ใช่วันรอบโหลด) |
-| `row_hash` | VARBINARY(32) | SHA2_256 คำนวณฝั่ง SQL — ตรวจเปลี่ยน |
-| `valid_from` | DATE | **วันที่ของรอบโหลด** (= cycle-01) |
-| `valid_to` | DATE | สิ้นสุดเวอร์ชัน (NULL = ปัจจุบัน) |
-| `is_active` | BIT | เวอร์ชันล่าสุดของ key ไหม |
-| `row_state` | NVARCHAR(16) | `ACTIVE` / `DELETED` |
-| `cycle_id` | NVARCHAR | รอบที่โหลด |
-| `request_id` | NVARCHAR | ผูก approval request |
-| `load_batch_key` | NVARCHAR | `cycle:request:company` (idempotent + ย้อน) |
-| `loaded_at` | DATETIME2 | เวลา job รันจริง |
-| `deleted_at` | DATETIME2 | เวลาตรวจเจอว่าถูกลบ |
-
-> **effective_date vs valid_from:** effective_date = วันทางธุรกิจจาก source (วันที่ตำแหน่งมีผล),
-> valid_from = วันที่รอบโหลดนี้มีผลในระบบ versioning (cycle-01) — คนละความหมาย อย่าสับสน
-
-### unique filtered index (สร้างจาก key_cols — POC fix (company_code, position_id))
-```sql
-CREATE UNIQUE INDEX UQ_target_active
-  ON dbo.hr_position_target (company_code, position_id)
-  WHERE is_active = 1;
-```
-
----
-
-## 4. นิยาม 2 แกน
-
-- `is_active` = เวอร์ชันล่าสุดของ key ไหม (1=ล่าสุด, 0=ประวัติ)
-- `row_state` = สถานะเวอร์ชันล่าสุด: ACTIVE (อยู่ใน source) / DELETED (หายจาก source)
+### นิยาม 2 แกน
 
 | สถานะจริง | query |
 |---|---|
 | ใช้งานได้จริงตอนนี้ | `is_active=1 AND row_state='ACTIVE'` |
-| ถูกลบไปแล้ว | `is_active=1 AND row_state='DELETED'` |
+| ถูกลบ/ปิดบริษัทแล้ว | `is_active=1 AND row_state='DELETED'` |
 | ประวัติเก่า | `is_active=0` |
 
 ---
 
-## 5. row_hash — คำนวณฝั่ง SQL ที่เดียว
+## 3. row_hash
 
-```sql
-row_hash = HASHBYTES('SHA2_256', CONCAT(
-    COALESCE(LTRIM(RTRIM(employee_name)),   N'<NULL>'), N'|',
-    COALESCE(LTRIM(RTRIM(employee_status)), N'<NULL>'), N'|',
-    COALESCE(CONVERT(char(8), effective_date, 112), N'<NULL>')
-))
-```
-- **COALESCE** (ไม่ใช่ ISNULL) — ISNULL ตัดความยาวตาม type อาร์กแรก (`<NULL>` โดน NVARCHAR(4) ตัดเหลือ `<NUL`)
-- **TRIM ก่อน hash** — กัน `'Active'` vs `'Active '` → UPDATE ปลอม
-- **date format 112** (YYYYMMDD) ตายตัว กัน locale
-- คำนวณที่ **SQL ที่เดียว** ทั้ง source และ target (ไม่ให้ Python คนละสูตร)
-- คอลัมน์ที่เข้า hash = **คอลัมน์ข้อมูล (ไม่ใช่ key)** — เลือกจาก config
-- ตัวคั่น `|` ชนได้ถ้าข้อมูลมี `|` (ข้อจำกัด section 0)
+คำนวณฝั่ง SQL ที่เดียว (`wide_merge.hash_expr`) ทั้งฝั่ง snapshot และ target: `HASHBYTES('SHA2_256', ...)` ของ **ทุกคอลัมน์ข้อมูลตามลำดับคอลัมน์**
+คั่นด้วย `NCHAR(31)`; แต่ละค่า `COALESCE(<ค่า>, N'<NULL>')`; ชนิดข้อมูลแปลงดังนี้: ข้อความใช้ตรงๆ, `date` → `CONVERT(NCHAR(10), x, 23)`,
+`datetime/datetime2/smalldatetime` → style 126, อื่นๆ → `CONVERT(NVARCHAR(100), x)`. **ไม่ trim** ค่าในขั้น hash
+(snapshot ของ WIDE เก็บค่าตามที่ `hr` ส่งมา trim เฉพาะ `business_key`)
+
+แบ่งเป็นก้อนละ **100 คอลัมน์** ก้อนละ `CONCAT(CONVERT(NVARCHAR(MAX), N''), ..., NCHAR(31))` แล้วต่อก้อนด้วย `+`
+(เหตุผล: `CONCAT` รับได้ไม่เกิน 254 อาร์กิวเมนต์ และต้องเริ่มจาก NVARCHAR(MAX) กันตัดที่ 4000 ตัวอักษร)
+ผลคือเพิ่มคอลัมน์ข้อมูลใน `hr` → hash ของทุกแถวเปลี่ยน → merge ถัดไปได้เวอร์ชันใหม่ของทุกคน 1 ครั้ง
 
 ---
 
-## 6. Guard ก่อนโหลด (กันลบผิด)
+## 4. 3 ขั้น SCD2 (ทุกคำสั่งกรอง `source_key` + `company_code`, เทียบด้วย collation `Latin1_General_100_CS_AS`)
 
-| Guard | เงื่อนไข | ผล |
-|---|---|---|
-| idempotent | status.load_status = LOADED แล้ว | ข้าม (ไม่ทำซ้ำ) |
-| source ว่าง | source company นี้ 0 แถว | หยุด → load_status=SKIPPED_EMPTY_SOURCE |
-| key ซ้ำ | (company + key_cols) ซ้ำใน source | หยุด → load_status=FAILED (DUPLICATE_KEY) |
-| ลบมากผิดปกติ | delete count **> 20% ของ active AND > 10 แถว** | หยุด → load_status=FAILED (DELETE_THRESHOLD) |
+| ขั้น | เงื่อนไข | การกระทำ | นับใน log |
+|---|---|---|---|
+| 1 close_changed | key อยู่ใน snapshot และเวอร์ชัน active เป็น `DELETED` **หรือ** `row_hash` ต่างจาก hash ของ snapshot | `is_active=0`, `valid_to=<เวลารัน>` | `updated_count` |
+| 2 insert_new | key ใน snapshot ที่ **ไม่มีแถว `is_active=1`** เหลืออยู่ (ใหม่ / เพิ่งปิดในขั้น 1 / re-appear) | insert `ACTIVE`, `is_active=1`, `valid_to=NULL`, คำนวณ `row_hash` | `inserted_count` |
+| 3 delete_detect | เวอร์ชัน `is_active=1 AND row_state='ACTIVE'` ที่ key **ไม่อยู่ใน snapshot** | ปิดของเดิม แล้ว insert แถว `DELETED` (`is_active=1`, `deleted_at=ตอนนี้`) | `deleted_count` |
 
-- เกณฑ์ลบใช้ **เงื่อนไขคู่** กันบริษัทเล็ก (3 ตำแหน่งลบ 1 = 33% แต่ไม่ถึง 10 แถว → ผ่าน)
-- **โหลดครั้งแรก** (active=0): ข้าม guard ลบ (ตัวหารเป็นศูนย์ + ยังไม่มีอะไรให้ลบ)
-- เกณฑ์ (20%, 10) เป็น config ปรับได้
+- hash เท่าเดิม → ไม่ทำอะไร (`nochange_count = max(source_count − inserted, 0)`)
+- แถว `DELETED` ที่ key ยังไม่กลับมาใน snapshot → ข้าม (ไม่สร้าง DELETED ซ้ำ)
+- แถว `DELETED` ที่ key กลับมาใน snapshot → ขั้น 1 ปิด DELETED, ขั้น 2 insert ACTIVE ใหม่ (re-appear)
+- แถว `DELETED` ที่สร้างในขั้น 3 **copy ค่าข้อมูลและ `row_hash` จากเวอร์ชัน ACTIVE ล่าสุด** (ใช้ตาราง temp `#wide_del` เก็บ `row_sk` ที่ปิด)
+  ส่วน `cycle_id`, `request_id`, `load_batch_key` เป็นของรอบที่ตรวจพบ
+- merge รอบเดิมซ้ำ (การ์ด `LOADED` แล้ว) ไม่ถูกหยิบโดย scan; เรียก `merge_one` ซ้ำตรงๆ ได้ผล `LOADED` ที่ `inserted=updated=deleted=0`
 
----
+### Delete threshold
 
-## 7. Logic — เทียบกับ is_active=1 ทุก row_state
+หยุดด้วย `FAILED_DELETE_THRESHOLD` เมื่อ `active_before > 0` **และ** จำนวนที่จะถูกมาร์ค DELETED `> SCAN_DELETE_MIN` (default 10, **มากกว่า**ไม่ใช่เท่ากับ)
+**และ** `> pct × active_before` โดย pct = `source_registry.delete_threshold_pct / 100` ถ้าตั้งไว้ ไม่งั้น `SCAN_DELETE_PCT` (default 0.20).
+โหลดครั้งแรก (`active_before = 0`) ไม่ติด guard นี้. closure ข้าม guard นี้
 
-| กรณี | เงื่อนไข | การกระทำ |
-|---|---|---|
-| **INSERT** | ไม่มีแถว is_active=1 เลย | insert: is_active=1, ACTIVE, valid_from=cycle-01, valid_to=NULL |
-| **UPDATE** | มี is_active=1 ACTIVE, hash ต่าง | ปิดเก่า (is_active=0, valid_to=cycle-01) + insert ใหม่ ACTIVE |
-| **NOCHANGE** | มี is_active=1 ACTIVE, hash เท่า | ข้าม |
-| **DELETE** | มี is_active=1 ACTIVE, หายจาก source | ปิดเก่า + insert แถว DELETED |
-| **SKIP-DELETE** | มี is_active=1 DELETED, ยังไม่มีใน source | ข้าม (ไม่สร้าง DELETED ซ้ำ) |
-| **RE-APPEAR** | มี is_active=1 DELETED, source กลับมามี | ปิด DELETED + insert ใหม่ ACTIVE |
+### snapshot ว่าง / บริษัทที่ไม่เหลือพนักงาน
 
-**แถว DELETED เก็บค่าอะไร:**
-- copy ค่าข้อมูล (employee_name/status/effective_date) **จากแถว ACTIVE ล่าสุด** (snapshot ตอนลบ)
-- `row_hash` = **เท่าเดิมจากแถว ACTIVE** (ไม่คำนวณใหม่ — ไม่มีข้อมูล source ให้คำนวณ)
-- `valid_from` = cycle-01 ของรอบที่ตรวจเจอการลบ, `deleted_at` = now, valid_to = NULL
-
-> INSERT = "ไม่มี is_active=1 เลย" (ไม่ใช่ "ไม่มีใน source") → re-appear ไม่ชน unique index
+snapshot ที่ `row_count = 0` (header มีแต่ไม่มีแถว) → `SKIPPED_EMPTY_SOURCE` target ไม่ถูกแตะ (ไม่ถือว่าบริษัทปิด). การปิดบริษัทจริงต้องทำผ่าน closure (§5)
 
 ---
 
-## 8. idempotent — เช็คจาก status (ไม่ใช่ target)
+## 5. Closure (ปิดบริษัท)
 
-- เช็ค **`status.load_status = LOADED`** เป็นหลัก (ไม่เช็คจาก target เพราะรอบ NOCHANGE ล้วนไม่มีแถวใหม่ → หา batch key ไม่เจอ → โหลดซ้ำ)
-- target + status commit ใน **1 transaction ต่อ (request/company)** → status เชื่อถือได้
-- ล้มกลางคัน → rollback ทั้งคู่ → รันซ้ำเริ่มใหม่สะอาด
-
----
-
-## 9. Cancel
-
-### POC — cancel ได้เฉพาะ "ก่อนโหลด" (แบบง่าย)
-- **ยังไม่โหลด** (status.load_status ≠ LOADED): cancel ที่ status store ได้เลย (APPROVED → CANCELLED)
-  — scan วันที่ 1 จะไม่หยิบ (นับเฉพาะ APPROVED) → ไม่มีอะไรเข้า target → ไม่ต้องย้อน
-- **โหลดแล้ว** (load_status = LOADED): **ต้อง manual** (POC ไม่ทำ auto-compensation)
-  เพราะการย้อน target แบบ append-only ที่ถูกต้องต้องคืนเวอร์ชันก่อน batch ซึ่งซับซ้อน (ดู prod plan)
-
-> ⚠️ **ห้ามทำแบบ "ปิด batch + insert CANCELLED"** — ผิดหลัก append-only: key ที่ batch นี้แค่ UPDATE
-> (ไม่ได้สร้างใหม่) จะกลายเป็น CANCELLED แล้วหายจาก "ใช้งานได้จริง" ทั้งที่ก่อนโหลดยังใช้อยู่
-
-### Production plan — compensation เต็ม (ยังไม่ทำใน POC)
-- เพิ่มคอลัมน์ `closed_by_batch_key` ใน target (รู้ว่าแต่ละแถวถูกปิดโดย batch ไหน)
-- cancel = เขียน **แถวชดเชย** คัดลอกค่าเวอร์ชัน **ก่อน** batch นี้ กลับมาเป็น is_active=1 (append-only)
-- ทำได้เฉพาะเมื่อ **ยังไม่มี batch หลังจากนั้นมาแตะ key เดียวกัน** (ไม่งั้นต้อง manual review)
-- เชื่อมกับ `cancel_after_approval` ใน status store (APPROVED → CANCEL_REQUESTED → CANCELLED_REVERSED)
+- ตั้ง `routing_rule.closed_from_cycle = 'YYYY-MM'` ด้วย SQL **ขณะ rule ยัง active** (ไม่มีช่องใน SharePoint List)
+- `run_closures(cycle)` เลือกคู่ (source, company) ที่ rule และ source ยัง active, `closed_from_cycle <= cycle`, และ `ops.source_load_status.last_result` ไม่ใช่ `CLOSED`
+  แล้วเรียก `merge_one(is_closing_run=True)`: ข้าม cycle guard / snapshot / DQ / delete threshold, ปิดทุกแถว `ACTIVE` และเพิ่มแถว `DELETED` ให้ทุกแถว, ผล `CLOSED`
+- `send_monthly` ข้ามบริษัทที่ `closed_from_cycle <= cycle`
+- ตั้ง `Active = No` ใน List **หลัง** เห็นผล `CLOSED` แล้วเท่านั้น (rule ที่ไม่ active จะไม่ถูก closure หยิบ)
+- รันซ้ำไม่ทำอะไร (คู่ที่ `last_result = CLOSED` ถูกกรองออก). `py src/unified_load.py --closures --cycle YYYY-MM [--system SAP|NON_SAP]` รันเฉพาะส่วนนี้ได้
 
 ---
 
-## 9.1 คอลัมน์ที่เพิ่มใน approval_status + ค่า load_status
+## 6. ค่าที่บันทึก
 
-เพิ่ม 3 คอลัมน์ใหม่ (migrate ไม่ลบของเก่า): `load_batch_key`, `loaded_at`, `load_status`
-
-> **อัปเดต:** `approval_status.load_batch_key` ถูกถอดแล้ว (cancel ทำแบบ manual —
-> `sql/migrate_drop_comment_apptype_batchkey.sql`). batch key ยังอยู่ใน target table
-> (`non_sap_target` / `hr_position_target`); ตารางด้านล่างเป็นดีไซน์เดิม
-
-**`applied_scd2_keys` (มรดก Databricks) ถูก deprecate/drop แล้ว** — `load_batch_key` ทำหน้าที่
-ทั้ง idempotent และเป็นตัวเชื่อม status→target สำหรับ cancel (ดู `sql/migrate_drop_applied_scd2_keys.sql`):
-| คอลัมน์ | เก็บอะไร | ใช้ตอน |
-|---|---|---|
-| `load_batch_key` | รหัส batch เดียว `cycle:request:company` (unified: `cycle:source:company`) | idempotent (กันโหลดซ้ำ) + cancel case B ย้อนแถว |
-| `load_status` | LOADED / FAILED / SKIPPED_EMPTY_SOURCE / SUPERSEDED | แยก case cancel + กัน scan ซ้ำ |
-
-| load_status | ความหมาย |
+| ที่ | ค่า |
 |---|---|
-| `LOADED` | โหลดเข้า target สำเร็จ |
-| `FAILED` | หยุดเพราะ guard (DUPLICATE_KEY / DELETE_THRESHOLD) — รอคนตรวจ |
-| `SKIPPED_EMPTY_SOURCE` | source company ว่าง — ข้าม (ไม่ลบทั้งบริษัท) |
-| `SUPERSEDED` | มี request ใหม่กว่าในรอบเดียวกัน (company เดียว) — ไม่โหลดอันนี้ |
-| (ว่าง/NULL) | ยังไม่ถึงรอบโหลด (ยัง APPROVED เฉยๆ) |
+| `approval_status.load_status` | `LOADED` (+`loaded_at`), `SKIPPED_EMPTY_SOURCE`, `SUPERSEDED`, `FAILED` (ผลอื่นทุกชนิดรวม `NO_CONFIG`/`REJECTED_OLDER_CYCLE`), `NULL` = ยังไม่ถึงรอบโหลด |
+| `scan_load_log.result` | `LOADED`, `CLOSED`, `SKIPPED_EMPTY_SOURCE`, `NO_CONFIG`, `REJECTED_OLDER_CYCLE`, `FAILED_*` (`FAILED_DQ`, `FAILED_LOCK`, `FAILED_NO_SNAPSHOT`, `FAILED_SNAPSHOT_INCOMPLETE`, `FAILED_DELETE_THRESHOLD`, `FAILED_EXCEPTION`), `SNAPSHOT*` — `run_id = unified:<cycle>`, `dry_run` เป็น 0 เสมอ (dry-run ไม่เขียนแถวผลสำเร็จ) |
+| `ops.source_load_status` (PK source_key, company_code) | `last_cycle_id` (ไม่ถอยหลัง), `last_result`, `last_loaded_at`, `last_attempt_at`, `source_as_of`, `active_rows` |
+
+`ops.v_source_freshness` (flag `NEVER_LOADED`/`CLOSED`/`FAILING`/`STALE`/`OK`) ครอบคลุมทั้ง NON_SAP และ SAP (ไม่กรองระบบ) มีคอลัมน์ `source_system = COALESCE(routing_rule.source_system, source_registry.source_system)` ตาม `sql/ops_freshness.sql` (migration `sql/migrate_freshness_all_systems.sql`)
+(ตรวจกับ DB จริงแล้วว่า view มีเงื่อนไขนี้ → source แบบ SAP ไม่ปรากฏใน view นี้)
+
+หมายเหตุ dry-run: `scan_unified --dry-run` ไม่ merge/ไม่ mark/ไม่ snapshot แต่ guard ที่ล้มก่อนถึงขั้น dry-run (เช่น `NO_CONFIG`, `FAILED_NO_SNAPSHOT`, `FAILED_DQ`) ยังเขียนแถวลง `scan_load_log`
+(และ `FAILED_*` ตั้ง `ops.source_load_status`) ตามโค้ดของ `merge_one`
 
 ---
 
-## 10. ตัวอย่าง (P1001 company 1000)
+## 7. Monthly snapshot `NON_SAP_<yyyyMM>` / `SAP_<yyyyMM>` (`snapshot_unified.py`)
 
-| row_sk | position_id | employee_status | effective_date | valid_from | valid_to | is_active | row_state |
-|---|---|---|---|---|---|---|---|
-| 1 | P1001 | Active | 2024-01-15 | 2027-01-01 | 2027-02-01 | 0 | ACTIVE |
-| 2 | P1001 | Resigned | 2027-01-31 | 2027-02-01 | 2027-03-01 | 0 | ACTIVE |
-| 3 | P1001 | Resigned | 2027-01-31 | 2027-03-01 | NULL | 1 | DELETED |
+ถ่ายภาพ **ทุกแถว `is_active=1`** ของตารางปลายทางทั้งตาราง (รวมทุก source/บริษัท และแถว `DELETED` ที่ยัง active) ลง `dbo.<ระบบ>_<yyyyMM>` (schema ปรับได้ด้วย `SNAPSHOT_SCHEMA`)
+คอลัมน์ = ทุกคอลัมน์ของ target ยกเว้น `row_sk` + `snapshot_cycle` + `snapshot_taken_at`; PK (`source_key`, `company_code`, `business_key`)
 
-(แถว 3 = DELETED: copy ข้อมูลจากแถว 2, hash เดิม, deleted_at=รอบ 2027-03)
+- **ระบบ:** `scan_unified` เรียก `snapshot_all`: **NON_SAP ถูกทำเสมอ**, **SAP ทำเมื่อมี rule active ที่ resolve เป็น SAP หรือ `dbo.sap_target` ยังมีแถว `is_active=1`** (เช่นทุกบริษัท SAP ปิดแล้ว ตารางยังเก็บแถวไว้) ไม่มีทั้งสองอย่าง (deployment ที่ไม่เคยมีข้อมูล SAP) → `SNAPSHOT_NOT_APPLICABLE`, exit 0.
+  สั่งรายระบบได้ `py src/snapshot_unified.py --cycle YYYY-MM --system SAP|NON_SAP [--force] [--overwrite]`
+- **ระบบที่ไม่มี rule active เลย** ยังถ่ายจากตาราง WIDE ได้ (ไม่ตกไปใช้ตาราง legacy ที่ว่าง) ถ้าไม่มี source แบบ CANONICAL ที่ active อยู่
+- **ตารางมีอยู่แล้ว** → `SNAPSHOT_SKIPPED` เว้นแต่ `--overwrite` (สลับแบบ atomic)
+- **guard ความครบ** ต่อคู่ (source, company) ของ rule ที่ active (ตัดคู่ที่ `closed_from_cycle < cycle` และ `last_result = CLOSED` ออก; ในรอบที่ปิดเอง ผล `CLOSED` นับว่าครบ) ดูผลล่าสุดใน `scan_load_log` ของ cycle นั้น (ไม่รวม `SNAPSHOT*`, `dry_run=0`):
+
+| กลุ่ม | เงื่อนไข | ผล |
+|---|---|---|
+| ผ่าน | `LOADED`, `CLOSED` | — |
+| ผ่าน | `SKIPPED_EMPTY_SOURCE` และรอบก่อนหน้าเป็น `SKIPPED_EMPTY_SOURCE`/`CLOSED`/ไม่มี baseline | ผ่าน |
+| **A** | ไม่มีผล scan เลยในรอบนี้ (ยังไม่ approve / REJECTED / EXPIRED-LAPSED / ไม่ถูกหยิบ) หรือผลล่าสุดเป็นค่าอื่นที่ไม่อยู่ในกลุ่มอื่น (เช่น `REJECTED_OLDER_CYCLE`) | `BLOCKED` |
+| **B** | ผลล่าสุด `NO_CONFIG` หรือขึ้นต้น `FAILED` | `BLOCKED` |
+| **C** | `SKIPPED_EMPTY_SOURCE` ตอนนี้ แต่ baseline รอบก่อนเป็น `LOADED` (เคยมีข้อมูลแล้วว่างลง) | `BLOCKED` |
+
+  `BLOCKED` → เขียน `scan_load_log` `SNAPSHOT_BLOCKED` (exit 2) เว้นแต่ `--force` (บันทึก `FORCED` + รายการที่ขาด). บริษัทที่ **การ์ด REJECTED** ไม่ถูกโหลดและบล็อก snapshot ของระบบนั้น (กลุ่ม A)
+  ข้อความ BLOCKED กลุ่ม A แสดงสถานะการ์ดของทุกคู่ในวงเล็บ เช่น `[A] ไม่มีผล scan (สถานะการ์ดในวงเล็บ): SAP_0250/0250(REJECTED)` (สถานะ: `PENDING`, `REJECTED`, `EXPIRED`, `APPROVED` = อนุมัติแล้วแต่ยังไม่โหลด, `NO_CARD`) พร้อมบรรทัดแนะนำให้ส่งการ์ดใหม่ด้วย `src/resubmit_card.py` แล้วรัน `scan_unified` ซ้ำ หรือใช้ `--force`. `run_guard()` คืนคีย์ `group_a_card` = `{"source/company": status}`. หลังการ์ดใหม่ถูก approve และ scan_unified รอบเดิมซ้ำ ถ้า snapshot ของเดือนนั้นมีแล้วให้ `snapshot_unified.py --overwrite`
+  จนกว่าจะ `--force` หรือปิด rule ของบริษัทนั้น
+- **mixed layout:** ระบบที่มีทั้ง source WIDE และ CANONICAL ที่ active พร้อมกัน → `SNAPSHOT_BLOCKED` (`reason=mixed_layouts`) เพราะ snapshot เดียวครอบสองตารางไม่ได้ (ใช้ `--force` ก็ไม่ผ่าน)
+- **4 เฟส:** 0 สร้าง `<ชื่อ>__tmp` · 1 transaction ใต้ SNAPSHOT isolation (นับ `is_active=1` + `SELECT INTO`) · 2 เพิ่ม PK · 3 transaction: DROP ตารางเดิม + `sp_rename` ตาราง/PK + เขียน log.
+  applock `<NON_SAP|SAP>_SNAPSHOT_<yyyyMM>` กันรันซ้อน. เพิ่ม PK ล้ม → `SNAPSHOT_FAILED` (exit 1)
+- ผล: `SNAPSHOT` (exit 0), `SNAPSHOT_SKIPPED` (0), `SNAPSHOT_BLOCKED` (2), `SNAPSHOT_FAILED` (1), และ `SNAPSHOT_NOT_APPLICABLE` (0, เฉพาะ `snapshot_all` ของระบบ SAP ที่ไม่มีทั้ง rule active และแถว active ในตารางปลายทาง; ไม่เขียน log).
+  exit รวม = ค่าที่แย่สุด (1 > 2 > 0). `SNAPSHOT_FAILED` เกิดจาก ADD PK ล้ม (เขียน log) หรือขอ applock ไม่ได้ (rc < 0, ไม่เขียน log). `SNAPSHOT_BLOCKED` แบบ mixed layout เขียน log `error_message = mixed WIDE + CANONICAL...`
+- scheduler เรียกผ่าน `scan_unified` **ไม่ส่ง `--force`/`--overwrite`** (ให้คนตัดสินเอง)
 
 ---
 
-## 11. ไฟล์ที่จะสร้าง
+## 8. exit code ของ scan_unified
 
-| ไฟล์ | หน้าที่ |
+| exit | เมื่อ |
 |---|---|
-| `sql/target_hr_position.sql` | target + unique index + migrate status (add load_batch_key/loaded_at/load_status) + key_cols ใน config |
-| `src/scan_load.py` | scan + guard ครบ + 6 กรณี + transaction + log + cancel helper |
-| `tests/test_scan_load.py` | 6 กรณี + guard 4 ตัว + idempotent (NOCHANGE rerun) + per-company + first-load |
+| 0 | merge/closure ผ่านหมด และ snapshot ทุกระบบเป็น `SNAPSHOT` / `SNAPSHOT_SKIPPED` / `SNAPSHOT_NOT_APPLICABLE` (หรือใช้ `--no-snapshot`/`--dry-run`; `--dry-run` เป็น 0 เสมอ). ถ้าไม่มีการ์ดให้โหลดแต่ยังมี rule active ที่ไม่มีผล scan → snapshot `BLOCKED` = exit 2 |
+| 1 | มี merge/closure ล้ม (snapshot ถูกข้ามทั้งหมด) หรือ snapshot `FAILED` |
+| 2 | merge/closure ผ่านหมด แต่ snapshot รายเดือน `BLOCKED` |
 
 ---
 
-## 12. สรุปการตัดสินใจ (รอบ 4)
+## 8b. CLI รันมือของ `unified_load.py` (ไม่ผ่าน scan_unified)
 
-- key = config เป็น **รายการคอลัมน์** (POC default [position_id]); hash/index สร้างจาก config ✅
-- COALESCE + TRIM ก่อน hash + date 112 + คำนวณฝั่ง SQL ✅
-- idempotent เช็คจาก **status.load_status** + transaction ต่อ company ✅
-- **1 request = 1 company** + **1 company ≤ 1 APPROVED/รอบ** (เกิน → เลือกล่าสุด, อื่น=SUPERSEDED) ✅
-- load_batch_key = **cycle:request:company** ✅
-- guard ลบ = **>20% AND >10 แถว** + ข้ามถ้า first-load ✅
-- แถว DELETED copy ข้อมูลจาก active ล่าสุด + hash เดิม ✅
-- cut-off = วันที่ 1 00:00 (+07) → เทียบเป็นเวลาไทย strict `<` ✅
-- effective_date (ธุรกิจ) ≠ valid_from (รอบโหลด) เขียนแยก ✅
-- scan รันทีละตัว (prod: sp_getapplock) ✅
-- **cancel: POC ทำได้เฉพาะก่อนโหลด; โหลดแล้ว = manual** (ไม่ทำ "ปิด batch + CANCELLED" ที่ผิดหลัก) ✅
-- source ว่าง / บริษัทปิดจริง = manual ✅
-- snapshot = "ตอนส่งการ์ด" (POC อ่าน source สด = ข้อจำกัด) ✅
+| คำสั่ง | ทำอะไร | ข้อควรรู้ |
+|---|---|---|
+| `--source-key S --company C --cycle YYYY-MM [--request-id R] [--dry-run]` | `merge_one` 1 คู่ | อ่าน snapshot ของ `card_version = 1` เสมอ (ไม่มี option เลือก version); **ไม่** ตั้ง `approval_status.load_status` |
+| `--all --cycle YYYY-MM [--system SAP\|NON_SAP] [--dry-run]` | `merge_one` ทุกคู่ที่ rule+source active และ `last_result <> CLOSED` | ไม่ดูสถานะการ์ด (ไม่ต้อง APPROVED) อ่าน `card_version = 1` เสมอ; ไม่ใช่ที่ scheduler เรียก |
+| `--closures --cycle YYYY-MM [--system ...]` | `run_closures` | เหมือนที่ `scan_unified` เรียก |
+
+exit code ของโหมด batch: 1 ถ้ามีผลขึ้นต้น `FAILED` หรือ `NO_CONFIG`, ไม่งั้น 0 (โหมดคู่เดียวคืน 0 เสมอ)
 
 ---
 
-## 11. Monthly snapshot `NON_SAP_<yyyyMM>` (ขั้นหลัง merge)
+## 9. Legacy (CANONICAL, only used by old tests)
 
-ถ่ายภาพ target หลัง merge → ตารางแยกต่อเดือน (freeze) สำหรับตรวจย้อนหลัง
-"ณ สิ้นเดือนนั้นข้อมูลเป็นอย่างไร" (ไฟล์: `src/snapshot.py`)
-
-**สรุป design ที่ lock:**
-- ชื่อ `dbo.NON_SAP_<yyyyMM>` (cycle 2026-10 → `NON_SAP_202610`) · schema ผ่าน `SNAPSHOT_SCHEMA`
-- เก็บเฉพาะ `is_active=1` (= ภาพ ณ สิ้นรอบ; รวมแถว DELETED ที่ถูกมาร์คเดือนนี้ซึ่งก็ is_active=1)
-- คอลัมน์ = copy จาก target + `source_system='NON_SAP'` (คงที่) + `snapshot_cycle` + `snapshot_taken_at`
-- PK (company_code, position_id) — ตรงกับ `UQ_target_active` → ไม่ควรชนถ้า target ปกติ
-- **guard ความครบ:** "ควรมา" = routing_rule active; ดูผล scan ล่าสุดต่อ company
-  (กรอง `result NOT LIKE 'SNAPSHOT%'`, `<>SUPERSEDED`, `dry_run=0`):
-  - LOADED → ครบ · SKIPPED_EMPTY_SOURCE → ดู baseline ล่าสุดก่อน cycle (LOADED→block / อื่น→ผ่าน+warn)
-  - FAILED_*/NO_CONFIG/BAD_CONFIG → ขาด · ไม่มีผล scan → ใช้ APPROVED แยกกลุ่ม A/B
-  - ขาด → BLOCKED (exit 2) เว้น `--force`
-- **overwrite:** default skip; `--overwrite` เท่านั้น; `--force`/`--overwrite` อิสระต่อกัน
-- **4 เฟส (กัน error 3964 + atomic):** 0 CREATE __tmp (keys NOT NULL) · 1 SNAPSHOT-isolation txn
-  (guard recount + COUNT + INSERT SELECT) · 2 ADD PK บน __tmp · 3 READ-COMMITTED txn
-  (DROP เดิม + sp_rename ตาราง + sp_rename constraint + log)
-- **applock** `NON_SAP_SNAPSHOT_<yyyyMM>` ครอบทั้ง 4 เฟส (กันรันซ้อนตัวเอง)
-- log → `scan_load_log` result: `SNAPSHOT`/`SNAPSHOT_SKIPPED`/`SNAPSHOT_BLOCKED`/`SNAPSHOT_FAILED`
-- scheduler เรียก snapshot ต่อหลัง scan สำเร็จ **ไม่ส่ง `--force`/`--overwrite`** (คนตัดสิน)
-
-**⚠️ PROD NOTES (ยังไม่ทำใน POC):**
-1. **sp_getapplock ร่วมกับ scan_load:** ปัจจุบัน applock ของ snapshot กันเฉพาะ snapshot รันซ้อนกันเอง
-   ควรใช้ lock ชื่อร่วมกับ scan_load เพื่อกัน scan รันซ้อน snapshot (การเทียบ count เป็น defense รอง)
-2. **DELETED-on-empty-source:** ตอนนี้ source ว่าง = SKIPPED (ไม่แตะ target) → snapshot ของบริษัท
-   ที่เพิ่งปิดจะยังค้างแถว active เก่า จนกว่าจะ manual. guard เคส C (LOADED→SKIPPED) จับจังหวะนี้ให้
-   คนยืนยัน 1 ครั้งด้วย `--force`. ทางแก้จริง = ให้ scan มาร์ค DELETED ทั้งบริษัทเมื่อ source ว่าง
-3. **single-table option:** ทางเลือกเก็บทุกเดือนในตารางเดียว `NON_SAP_SNAPSHOT` + `snapshot_cycle`
-   เป็น key (query ข้ามเดือนง่ายกว่า) — POC ทำตาม convention `NON_SAP_yyyyMM` ที่กำหนดไว้
-4. **source_system filter:** POC มี source เดียว (NON_SAP) → snapshot ทั้ง target. prod ที่มี SAP ด้วย
-   ต้องเพิ่มคอลัมน์ source_system ลง target แล้วกรองตอน snapshot (โครง snapshot เผื่อคอลัมน์ไว้แล้ว)
+เส้นทางเดิมแบบ 7 คอลัมน์ (`record_name`, `record_status`, `effective_date`, `attributes_json` + key) ยังมีในโค้ดเพื่อให้เทสต์เดิมรัน:
+`source_registry.layout = 'CANONICAL'` (ค่า default), `dbo.non_sap_target_old7` / `dbo.sap_target_old7`, `approval.approval_snapshot` (7 คอลัมน์),
+ฟังก์ชัน `_close_changed/_insert_new/_delete_detect/_close_all` ใน `unified_load.py` (hash คนละสูตร: ใช้ 4 คอลัมน์), และเส้นทาง `scan_load.py` / `snapshot.py` / `dbo.hr_position_target`
+ที่ **อ่าน source สดโดยตรง** (ไม่ผ่าน snapshot-on-send) ไม่มี source ใดที่ active ใช้เส้นทางนี้. `HR_POSITION` เป็น source ทดสอบที่เลิกใช้ (`active=0`, rule ปิดทั้งหมด).
+ถ้า CANONICAL กับ WIDE active ปนกันในระบบเดียว monthly snapshot จะ `BLOCKED`

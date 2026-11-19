@@ -1,13 +1,13 @@
-"""Escalation — send a card to the admin when the owner hasn't acted near the deadline.
+"""[LEGACY — not scheduled] Escalation: send an admin-only card near the deadline.
 
-The monthly scan runs on the 1st and only picks up APPROVED cards, so a busy
-owner can make work slip. This job sends the admin a card they can act on
-instead. The owner keeps their own card; escalation just adds a second person
-who can decide, and whoever clicks first wins via the existing optimistic lock.
+Retired: every card (first send and every daily resend) already goes to the owner
+AND the admin at the same time, so there is nothing left to escalate. Worse, this
+job sends a new card_version to the admin only, which turns the owner's card into
+STALE_CARD without giving the owner a new one. scheduler/register_tasks.ps1 removes
+the ApprovalEscalateAdminDaily task; the code is kept for manual use only.
 
 Each PENDING card that hasn't been escalated gets marked atomically, then
-resent to the admin through send_card with card_version bumped. Sending bumps
-the version, so the owner's old card goes stale but their new one still works.
+resent to the admin through send_card with card_version bumped.
 
 Run: py src/escalate_to_admin.py [--dry-run] [--now 2026-11-30T12:00:00Z] [--lead-days 1]
      py src/escalate_to_admin.py --force   # skip the deadline check

@@ -7,7 +7,10 @@
 approver_upn อ่านจาก env APPROVAL_APPROVER_UPN (ไม่ hardcode อีเมลจริงในโค้ด).
 object_id อ่านจาก env APPROVAL_APPROVER_OBJECT_ID (ว่างได้สำหรับ POC).
 
-รัน: py scripts/seed_config.py
+LEGACY: HR_POSITION เลิกใช้แล้ว สคริปต์นี้จะเปิดมันกลับ (active = 1) จึงปฏิเสธการรัน
+เว้นแต่ใส่ --i-know-this-is-legacy (ใช้กับ DB ทดลองเท่านั้น). ผู้อนุมัติจริงตั้งใน SharePoint List.
+
+รัน: py scripts/seed_config.py --i-know-this-is-legacy
 idempotent: ใช้ MERGE (upsert) -> รันซ้ำได้ ไม่ซ้ำแถว
 """
 
@@ -76,6 +79,16 @@ def _upsert_rule(cur, approver_upn: str, approver_object_id: str,
 
 
 def main() -> int:
+    # HR_POSITION is a retired test source. Running this would switch it back on (active = 1),
+    # send real cards for it on the 25th and block the monthly snapshot (mixed WIDE + CANONICAL).
+    # Approvers now come from the SharePoint list (src/sync_routing_from_sharepoint.py).
+    if "--i-know-this-is-legacy" not in sys.argv[1:]:
+        print("REFUSED: seed_config.py re-activates the retired HR_POSITION source "
+              "(source_registry + routing_rule active = 1).\n"
+              "Approvers are set in the SharePoint list 'Approver Config' and synced by "
+              "src/sync_routing_from_sharepoint.py.\n"
+              "Run with --i-know-this-is-legacy only on a throw-away database.", file=sys.stderr)
+        return 2
     approver_upn = os.environ.get("APPROVAL_APPROVER_UPN", "").strip()
     approver_object_id = os.environ.get("APPROVAL_APPROVER_OBJECT_ID", "").strip()
     admin_upn = os.environ.get("APPROVAL_ADMIN_UPN", "").strip()

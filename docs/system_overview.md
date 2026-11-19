@@ -1,369 +1,283 @@
-# ภาพรวมระบบ Team Approval — หลักการทำงาน + โครงสร้างตาราง
+# ภาพรวมระบบ Team Approval — ลอจิกปัจจุบัน
 
-> ⚠️ **หัวข้อ 3.5, 3.6, 3.7 และ 3.10 (snapshot, ตารางปลายทาง, ODS) เขียนตามโครงเดิม 7 คอลัมน์ + `attributes_json`** ตอนนี้ตารางปลายทางและ
-> snapshot ของ source ที่ใช้งานจริงเป็นแบบ WIDE (คอลัมน์เหมือน `hr`) ดู **`docs/wide_layout.md`** ส่วน flow (หัวข้อ 2),
-> state machine ของ `approval_status`/`approval_log` และ `routing_rule` ยังเป็นตามนี้
-
-เอกสารนี้อธิบาย 2 เรื่องหลัก:
-1. **ระบบทำงานยังไง** — flow ตั้งแต่ส่งการ์ดอนุมัติ จนข้อมูลเข้า target
-2. **แต่ละตารางเก็บอะไร + logic ที่เกี่ยวข้อง**
-
-เขียนจากโค้ดและ schema จริง (ไม่ใช่สเปคเดิม) — อ้างอิงไฟล์ `src/*.py` และ `sql/*.sql`
+เอกสารหลักสำหรับอ่านก่อนเขียน test case: ระบบทำอะไร ทำงานตามลำดับไหน ผลลัพธ์/รหัสผลมีอะไรบ้าง
+เขียนจากโค้ดจริง (`src/*.py`, `sql/*.sql`) รายละเอียดเชิงลึกแยกไฟล์ (ดูหัวข้อ 11)
 
 ---
 
 ## 1. ระบบนี้ทำอะไร
 
-ระบบรับข้อมูล HR จากหลายแหล่ง (ODS) แล้วให้คนอนุมัติผ่านการ์ดใน Microsoft Teams
-ก่อนจะ merge เข้าตารางปลายทางรวม `dbo.non_sap_target` แนวคิดหลักคือ:
+ระบบรับข้อมูลพนักงานที่ทีม HR data โหลดไว้ใน `datatank_thai.hr` ให้ **เจ้าของข้อมูลของแต่ละบริษัทอนุมัติ** ผ่านการ์ด
+ก่อนจะเข้าตารางปลายทาง และถ่ายภาพปลายทางเป็นรายเดือน หลักการ:
 
-- **อนุมัติก่อน แล้วค่อยเข้า target** — ไม่มีข้อมูลเข้าปลายทางโดยไม่ผ่านการอนุมัติ
-- **ผู้อนุมัติเห็นชุดไหน ก็ merge ชุดนั้น** — ตอนส่งการ์ดจะ "ถ่ายภาพ" (snapshot) ข้อมูล ณ
-  ตอนนั้นเก็บไว้ merge อ่านจาก snapshot ไม่ใช่ ODS สด ข้อมูล ODS ที่เปลี่ยนหลังส่งการ์ด
-  จะไม่กระทบรอบที่อนุมัติไปแล้ว
-- **ทุกอย่าง idempotent** — รันซ้ำได้ ไม่ทำข้อมูลซ้ำหรือเพี้ยน
+- **อนุมัติก่อน แล้วค่อยเข้าปลายทาง** ไม่มีข้อมูลเข้าตารางปลายทางโดยไม่ผ่านการอนุมัติ
+- **ผู้อนุมัติเห็นชุดไหน merge ชุดนั้น** ตอนส่งการ์ดระบบถ่ายภาพ (snapshot) ของ `hr` เก็บไว้ merge อ่านจากภาพนั้น
+  ไม่อ่าน `hr` สด ข้อมูลใน `hr` ที่เปลี่ยนหลังส่งการ์ดไม่เข้ารอบที่อนุมัติไปแล้ว
+- **รันซ้ำได้ปลอดภัย** ทุกขั้นมีตัวกันซ้ำ (unique index, cycle guard, idempotency ของ callback, ข้ามการ์ดที่ส่งแล้ว)
+- **ใครต้องอนุมัติ ตั้งใน SharePoint List ที่เดียว** ไม่ต้องแก้โค้ดหรือ DB
 
-### ช่องทางและองค์ประกอบ
+### องค์ประกอบ
 
 | ส่วน | หน้าที่ |
-|------|---------|
-| Power Automate (PA) | ส่งการ์ดเข้า Teams + ยิง callback กลับมาเมื่อมีคนกด |
-| FastAPI callback (`callback_app.py`) | รับผล approve/reject จาก PA |
-| Azure SQL | เก็บ state, audit, config, snapshot, target ทั้งหมด |
-| สคริปต์งานรายวัน/รายเดือน (`scheduler/`) | expire, escalate, scan, retention |
+|---|---|
+| SharePoint List `Approver Config` | 1 แถว = 1 บริษัท: owner (ผู้อนุมัติ), admin (กดแทน), Active |
+| Azure SQL `datatank_thai` | `hr` (ข้อมูลจาก HR data team), `approval` (state/config/snapshot), `ops` (freshness), `dbo` (ตารางปลายทาง) |
+| Power Automate (PA) | รับ payload จาก `send_card` แล้วส่งการ์ดถึงผู้รับ; ยิงผลที่กดกลับมาที่ callback |
+| FastAPI callback (`src/callback_app.py`) | รับผล APPROVE/REJECT (Bearer token) |
+| Microsoft Graph (app-only) | อ่าน/เขียนสถานะ SharePoint List และอัปโหลดไฟล์ Excel ให้ปุ่ม "View records" |
+| Windows Task Scheduler (`scheduler/`) | รันงานอัตโนมัติ 5 งาน (หัวข้อ 3) |
 
 ---
 
-## 2. Flow การทำงาน (เรียงตามลำดับชีวิตของการ์ด 1 ใบ)
+## 2. ข้อมูลและตาราง (โครงสร้าง WIDE)
 
-### Flow 1 — ส่งการ์ด (`send_card.py`)
-
-1. อ่าน config ว่า (source, company) นี้ ใครเป็นผู้อนุมัติ ปลายทางคือ table ไหน
-   (`config_store.resolve_card_context`)
-2. **Clone snapshot** ภาพ ODS ปัจจุบันเข้า `approval_snapshot` ก่อน (`snapshot_source.clone_on_send`)
-   — ยอดบนการ์ดและชุดที่จะ merge มาจาก snapshot ตัวเดียวกัน
-3. ปั้น Adaptive Card (`card_builder.build_payload`)
-4. ยิงไป Power Automate (ข้ามถ้า `DRY_RUN=1`)
-5. **บันทึกสถานะ `PENDING`** ลง `approval_status` (`register_send`)
-
-> ลำดับสำคัญ: ยิง PA **ก่อน** บันทึก PENDING ถ้า PA ปฏิเสธจะได้ไม่มี PENDING ค้าง
-> แต่ถ้า PA สำเร็จแล้ว DB เขียนไม่ได้ จะ log `[CRITICAL]` เตือนให้ตามแก้มือ (การ์ดถึงคนแล้วแต่ไม่มี record)
-
-### Flow 2 — รับผลอนุมัติ (`callback_app.py`)
-
-PA ยิง POST มาที่ `/approval/callback` ลำดับการทำงาน:
-
-1. **ตรวจ token** (Bearer) แบบ constant-time
-2. **validate payload** (`ApprovalDecision.validate`)
-3. **เทียบผู้กดกับ owner/admin** ใน config → ตั้ง `responder_role` (OWNER/ADMIN)
-   ถ้าผู้กดไม่ตรงทั้งคู่ → `UNAUTHORIZED_RESPONDER`
-4. **`claim()` audit ก่อน** — ด่านกันกดซ้ำ (idempotency) ถ้าเคยกดแล้ว → `DUPLICATE_IGNORED`
-5. **`mark_decision()`** ประทับสถานะ APPROVED/REJECTED แบบ atomic (เช็คการ์ดใบล่าสุด + ยังไม่หมดอายุ)
-   ถ้าการ์ดเก่า/หมดอายุ/ตัดสินไปแล้ว → `complete()` audit แล้วตอบ `REJECTED_STAMP`
-6. **`complete()`** audit เมื่อสำเร็จ
-
-> หลักการ: audit claim ต้องมาก่อน stamp เสมอ — ถ้า stamp ก่อนแล้ว audit พัง จะได้สถานะที่เปลี่ยนไปแล้ว
-> แต่ไม่มีร่องรอยกันกดซ้ำ
-
-### Flow 3 — scan + merge เข้า target (`scan_unified.py` + `unified_load.py`)
-
-งานรายเดือน (วันที่ 1): หยิบการ์ดที่ APPROVED แล้ว merge เข้า `dbo.non_sap_target`
-
-- เลือกการ์ดใบล่าสุดต่อ (source, company) ใบเก่าทำเป็น `SUPERSEDED`
-- `unified_load.merge_one` อ่านจาก **snapshot** (ไม่ใช่ ODS สด) แล้วทำ SCD-style merge:
-  insert ของใหม่ / close ของที่เปลี่ยน / mark DELETED ของที่หายไป
-- จบแล้ว snapshot ตารางปลายทางเป็น `NON_SAP_<yyyyMM>` (read-only, ไว้ย้อนดู)
-
-การ์ด merge มี **guard** หลายชั้นก่อนแตะ target (ดูหัวข้อ merge logic ด้านล่าง)
-
-### Flow 4 — หมดอายุ + ส่งใหม่ (`expire_and_resend.py`)
-
-งานรายวัน: การ์ด PENDING ที่เลยกำหนด →
-
-1. `mark_expired()` เปลี่ยนเป็น EXPIRED แบบ atomic (เฉพาะถ้ายัง PENDING + card_version ตรง)
-2. ตัดสินด้วยเส้นตัดรายเดือน (`_cycle_cutoff` = วันที่ 1 ของเดือนถัดจาก cycle):
-   - **ยังไม่ถึง cutoff** → resend การ์ดใหม่ (`card_version + 1`) ผ่าน `send_card` เส้นทางเดียวกับส่งครั้งแรก
-   - **ถึง/เลย cutoff (lapse)** → คง EXPIRED ค้างไว้ **ไม่ resend** (นับเป็น `lapsed` ใน summary) —
-     การ์ดตกรอบโหลดแล้ว EXPIRED ค้าง = source ไม่ถูกตัดสินใจทั้งรอบ
-
-> ใบเดียวที่ resend ล้ม (config/cycle ผิด) จะถูกบันทึกเป็น error แล้วไปใบถัดไป — ไม่ล้มทั้ง batch
-> การ์ด lapse ยัง resubmit ด้วยมือได้ (EXPIRED อยู่ใน `_RESUBMITTABLE`) และโผล่ในส่วนไฮไลต์ของ `run/status.ps1`
-
-### Flow 5 — escalate ให้ admin (`escalate_to_admin.py`)
-
-งานรายวัน: การ์ด PENDING ที่ owner ยังไม่กดและใกล้หมดอายุ → ส่งการ์ดซ้ำให้ admin
-(owner ยังกดใบเดิมได้ authz ยอมรับทั้งคู่) มาร์ค `escalated_at` กัน escalate ซ้ำ
-
-### งานดูแล — retention (`retention_purge.py`)
-
-ล้างแถวเก่าของตาราง log (append-only) ให้เหลือ ~1 ปี และลบ snapshot ของ request ที่จบ
-lifecycle แล้ว ลบทีละ batch (transaction สั้นๆ) มี `_MIN_DAYS=30` กันเผลอล้างเกิน
-
----
-
-## 3. โครงสร้างตาราง (แต่ละตารางเก็บอะไร + logic)
-
-ระบบมี 3 schema: `approval` (state/config/snapshot), `ops` (freshness), `dbo` (ODS + target)
-
-> **หมายเหตุ:** NULL? = ✓ คือ NULL ได้, ✗ คือ NOT NULL · key columns ที่เป็น CS_AS
-> หมายถึง collation `Latin1_General_100_CS_AS` (case-sensitive + มี `CHECK` กัน trailing space)
-
-### 3.1 `approval.approval_status` — ศูนย์กลาง state machine
-
-เก็บสถานะปัจจุบันของการ์ดแต่ละใบ **1 แถว = 1 (cycle_id, request_id)**
-
-| ฟิลด์ | ชนิด | NULL? | เก็บค่าอะไร |
-|-------|------|:----:|------------|
-| `cycle_id` | NVARCHAR(64) CS_AS | ✗ | รอบเดือน (PK) เช่น `2026-11` |
-| `request_id` | NVARCHAR(128) CS_AS | ✗ | รหัสคำขอ (PK) ประกอบเองเป็น `<source_key>:<routing_value>` เช่น `HR_POSITION:1000` |
-| `source_system` | NVARCHAR(16) | ✗ | `NON_SAP` / `SAP` |
-| `status` | NVARCHAR(32) | ✗ | `PENDING` / `APPROVED` / `REJECTED` / `EXPIRED` |
-| `card_version` | INT | ✗ | เวอร์ชันการ์ด (>=1) เพิ่มทุกครั้งที่ resend |
-| `event_id` | NVARCHAR(128) | ✓ | id การส่งครั้งล่าสุด (ผูกกับ callback) |
-| `notified_at` | DATETIME2(3) | ✓ | เวลาที่ส่งการ์ด |
-| `expires_at` | DATETIME2(3) | ✓ | เวลาหมดอายุ |
-| `responded_at` | DATETIME2(3) | ✓ | เวลาที่ผู้ใช้กดตอบ |
-| `responded_by` | NVARCHAR(256) | ✓ | UPN/อีเมลผู้กดจริง (เขียนตอน callback เท่านั้น) |
-| `record_count` | BIGINT | ✓ | จำนวนแถวในภาพ (>=0) |
-| `target_table` | NVARCHAR(256) | ✓ | ตารางปลายทาง |
-| `source_key` | NVARCHAR(128) CS_AS | ✓ | source ของการ์ดนี้ |
-| `routing_value` | NVARCHAR(256) CS_AS | ✓ | รหัสบริษัท |
-| `source_table` | NVARCHAR(256) | ✓ | ตาราง source |
-| `resend_count` | INT | ✗ | จำนวนครั้งที่ส่งซ้ำ (default 0; escalate ก็นับ) |
-| `updated_at` | DATETIME2(3) | ✗ | เวลาแก้ล่าสุด (default เวลาไทย ICT) |
-| `loaded_at` | DATETIME2(3) | ✓ | เวลาที่โหลดเข้า target |
-| `load_status` | NVARCHAR(32) | ✓ | `LOADED` / `FAILED` / `SKIPPED_EMPTY_SOURCE` / `SUPERSEDED` |
-| `escalated_at` | DATETIME2(3) | ✓ | เวลา escalate ให้ admin (NULL = ยังไม่) |
-| `responder_role` | NVARCHAR(16) | ✓ | `OWNER` / `ADMIN` — ใครกดจริง |
-| `waiting` | NVARCHAR(256) | ✓ | การ์ด PENDING **รอใครกด** (UPN ที่ส่งการ์ดใบล่าสุดไปหา; NULL เมื่อจบแล้ว) |
-| `action` | NVARCHAR(16) | ✓ | เหตุการณ์ล่าสุด: `SENT` / `RESEND` / `EXPIRED` / `RESPONDED` |
-
-**state transition:**
 ```
-PENDING ──approve──> APPROVED ──(scan/merge)──> load_status=LOADED
-   │
-   ├──reject──> REJECTED ──resubmit──> PENDING (v+1)
-   └──expire──┬─ ก่อนวันที่ 1 เดือนถัดจาก cycle ─> EXPIRED ──resend──> PENDING (v+1)
-              └─ ถึง/เลยวันที่ 1 (lapse) ────────> EXPIRED (ค้าง ไม่ resend)
+hr.non_sap_<ชื่อ> / hr.sap_<รหัสบริษัท>     ← HR data team โหลด (ทุกรอบเก็บ _load_at)
+        │  view "load ล่าสุด": hr.v_non_sap_<ชื่อ> / hr.v_sap_<รหัส>   (แถวที่ _load_at = MAX)
+        ▼  1 view = 1 source (source_key)
+approval.approval_snapshot_header + approval_snapshot_non_sap | _sap      ← ภาพตอนส่งการ์ด (cv = card_version)
+        ▼  merge (หลัง APPROVED)
+dbo.non_sap_target | dbo.sap_target                                       ← ปลายทาง SCD type 2
+        ▼  ถ่ายภาพรายเดือน
+dbo.NON_SAP_<yyyyMM> | dbo.SAP_<yyyyMM>
 ```
 
-**logic สำคัญ:**
-- ทุก transition ที่แข่งกันได้ (callback ชน expire) ใช้ `UPDATE ... WHERE status/card_version ตรง`
-  แล้วเช็ก `@@ROWCOUNT` → atomic ไม่ต้อง lock (ไม่ได้ใช้ ROWVERSION — คอลัมน์ row_ver ถูกลบแล้ว)
-- `mark_decision` เขียนได้เฉพาะถ้ายัง PENDING + card_version ตรง + ยังไม่หมดอายุ
-- resend/resubmit ล้าง `load_status`, `loaded_at`, `escalated_at` = NULL (escalate คง `escalated_at`)
-- `waiting` เขียนตอนส่งการ์ด (owner / admin ถ้า escalate) และล้างเป็น NULL ตอน approve/reject/expire
-- `action`: ส่งครั้งแรก = `SENT`, ส่งซ้ำทุกแบบ (รวม escalate) = `RESEND`, หมดอายุ = `EXPIRED`,
-  approve/reject = `RESPONDED`
-- **เส้นตัดรายเดือน (lapse):** expire รันรายวัน ปกติ EXPIRED แล้ว resend ใบใหม่ทันที (EXPIRED
-  เป็นสถานะชั่วคราว). **แต่พอถึง/เลยวันที่ 1 ของเดือนถัดจาก cycle** (เช่น cycle `2026-11` →
-  cutoff `2026-12-01`) การ์ดตกรอบโหลดแล้ว จึง **ค้างเป็น EXPIRED ไม่ resend** = สัญญาณว่า
-  source ไม่ถูกตัดสินใจทั้งรอบ (ยัง resubmit ด้วยมือได้). `run/status.ps1` ไฮไลต์ EXPIRED ค้างด้านบน
+| เรื่อง | ค่า |
+|---|---|
+| source_key | non-SAP: `NON_SAP_<ชื่อ>` (key `scg_employee_id`) · SAP: `SAP_<รหัสบริษัท>` (key `personnel_number`) 1 บริษัท = 1 source |
+| ตารางใน `hr` | non-SAP 72 คอลัมน์ → เก็บ 69 คอลัมน์ข้อมูล · SAP 315 คอลัมน์ → เก็บ 312 (ตัด `company_code`, `_log_id`, `_load_at`) |
+| คอลัมน์ของ snapshot/target | ชื่อและชนิดเหมือน `hr` (`NVARCHAR(4000)`, `DATE`) + คอลัมน์ควบคุม (key, `row_hash`, `valid_from/to`, `is_active`, `row_state`, `cycle_id`, ...) |
+| `row_hash` | SHA2_256 ของคอลัมน์ข้อมูลทั้งหมด (แบ่งก้อนละ 100 คอลัมน์ เพราะ `CONCAT` รับได้ไม่เกิน 254 อาร์กิวเมนต์) |
+| SCD2 | 1 (`source_key`, `company_code`, `business_key`) มีแถว `is_active=1` ได้แถวเดียว (unique index แบบกรอง) `row_state` = `ACTIVE` / `DELETED` |
+| ชื่อตาราง | กำหนดที่เดียวที่ `src/wide_layout.py` (`TABLES`) |
+| snapshot รายเดือน | สำเนา **ทุกแถว `is_active=1` ของตารางปลายทางทั้งตาราง** (ทุกบริษัท รวมแถว `DELETED`) |
+| legacy | แบบ 7 คอลัมน์ + `attributes_json` (`*_old7`, `approval.approval_snapshot`, `scan_load.py`, `snapshot.py`, `hr_position_target`) เหลือเฉพาะให้เทสต์เดิมรัน ไม่มี source จริงใช้; `HR_POSITION` เลิกใช้แล้ว |
 
-### 3.2 `approval.approval_log` — idempotency + audit ของ callback
-
-**1 แถว = 1 `event_id`** กัน callback ถูกประมวลผลซ้ำ + เก็บ audit trail
-
-| ฟิลด์ | ชนิด | NULL? | เก็บค่าอะไร |
-|-------|------|:----:|------------|
-| `event_id` | NVARCHAR(128) CS_AS | ✗ | PK — id การส่งการ์ด 1 ครั้ง |
-| `request_id` | NVARCHAR(128) CS_AS | ✗ | รหัสคำขอ (trace กลับหา status) |
-| `cycle_id` | NVARCHAR(64) CS_AS | ✗ | รอบเดือน |
-| `card_version` | INT | ✗ | เวอร์ชันการ์ด (>=1) |
-| `decision` | NVARCHAR(16) | ✗ | `APPROVE` / `REJECT` |
-| `responded_by` | NVARCHAR(256) | ✗ | UPN/อีเมลผู้กด |
-| `responded_at` | DATETIME2(3) | ✗ | เวลาที่ผู้ใช้กด (จาก callback) |
-| `received_at` | DATETIME2(3) | ✗ | เวลาที่ระบบรับ callback (default เวลาไทย ICT) |
-| `source_key` | NVARCHAR(128) CS_AS | ✓ | source |
-| `routing_value` | NVARCHAR(256) CS_AS | ✓ | รหัสบริษัท |
-| `processing_status` | NVARCHAR(32) | ✗ | `PROCESSING` / `COMPLETED` / `FAILED` |
-| `processed_at` | DATETIME2(3) | ✓ | เวลาที่ประมวลผลเสร็จ |
-| `error_type` | NVARCHAR(200) | ✓ | ชื่อ exception class (ถ้า fail) |
-| `retry_count` | INT | ✗ | จำนวน retry (default 0) |
-| `responder_role` | NVARCHAR(16) | ✓ | `OWNER` / `ADMIN` — กดในฐานะอะไร |
-| `acted_on_behalf_of` | NVARCHAR(256) | ✓ | ถ้า ADMIN กดแทน: UPN ของ owner |
-
-**logic (`audit_store.claim`):**
-- event ใหม่ → INSERT เป็น PROCESSING คืน True
-- event เดิมที่ยัง FAILED → retry ได้ (bump retry_count)
-- event เดิมที่ PROCESSING/COMPLETED → คืน False (กดซ้ำ)
-- event_id เดิมแต่ข้อมูลต่างกัน → `ValueError` (ชนกัน ไม่ใช่ retry)
-
-### 3.3 `approval.source_registry` — ทะเบียน source (1 แถว/source)
-
-| ฟิลด์ | ชนิด | NULL? | เก็บค่าอะไร |
-|-------|------|:----:|------------|
-| `source_key` | NVARCHAR(128) CS_AS | ✗ | PK — รหัส source |
-| `source_system` | NVARCHAR(16) | ✗ | `NON_SAP` / `SAP` |
-| `source_table` | NVARCHAR(256) | ✗ | ตาราง source |
-| `staging_table` | NVARCHAR(256) | ✓ | ตาราง staging (ถ้ามี) |
-| `routing_col` | NVARCHAR(128) | ✗ | คอลัมน์ที่ใช้ route เช่น `company_code` |
-| `id_col` | NVARCHAR(128) | ✗ | business key |
-| `approval_type` | NVARCHAR(64) | ✓ | `FINANCE` / `HR` ฯลฯ |
-| `active` | BIT | ✗ | เปิดใช้งานไหม (default 1) |
-| `updated_at` | DATETIME2(3) | ✗ | เวลาแก้ล่าสุด (default เวลาไทย ICT) |
-| `src_view` | NVARCHAR(256) | ✓ | ตาราง/view ODS ที่ merge อ่าน |
-| `expected_refresh_days` | INT | ✗ | รอบ refresh ที่คาดหวัง (default 30) |
-| `grace_days` | INT | ✗ | วันผ่อนผันก่อนนับ STALE (default 0) |
-| `delete_threshold_pct` | DECIMAL(5,2) | ✓ | เกณฑ์ % กันลบเยอะผิดปกติตอน merge |
-
-### 3.4 `approval.routing_rule` — กติกาต่อ (source, company)
-
-**1 แถว = 1 (source_key, routing_value)** — FK `source_key` → source_registry
-
-| ฟิลด์ | ชนิด | NULL? | เก็บค่าอะไร |
-|-------|------|:----:|------------|
-| `source_key` | NVARCHAR(128) CS_AS | ✗ | PK (FK) |
-| `routing_value` | NVARCHAR(256) CS_AS | ✗ | PK — รหัสบริษัท |
-| `approver_upn` | NVARCHAR(256) | ✗ | owner (ผู้อนุมัติหลัก) |
-| `approver_object_id` | NVARCHAR(64) | ✓ | Entra object id (GUID) ของ owner |
-| `admin_upn` | NVARCHAR(256) | ✓ | admin กดแทนได้เมื่อ escalate |
-| `admin_object_id` | NVARCHAR(64) | ✓ | Entra object id ของ admin |
-| `target_table` | NVARCHAR(256) | ✗ | ตารางปลายทาง |
-| `active` | BIT | ✗ | เปิดใช้งานไหม (default 1) |
-| `updated_at` | DATETIME2(3) | ✗ | เวลาแก้ล่าสุด (default เวลาไทย ICT) |
-| `closed_from_cycle` | CHAR(7) | ✓ | ตั้งแต่รอบนี้ไปถือว่าปิดบริษัท (merge mark DELETED) |
-
-### 3.5 `approval.approval_snapshot_header` — หัวภาพ ณ ตอนส่งการ์ด
-
-**1 แถว = 1 (cycle, source, company, card_version)** · `UQ_snaph_scope` กัน clone ซ้ำ
-
-| ฟิลด์ | ชนิด | NULL? | เก็บค่าอะไร |
-|-------|------|:----:|------------|
-| `snapshot_header_id` | BIGINT IDENTITY | ✗ | PK |
-| `cycle_id` | CHAR(7) | ✗ | รอบเดือน `YYYY-MM` |
-| `source_key` | NVARCHAR(128) CS_AS | ✗ | source |
-| `company_code` | NVARCHAR(64) CS_AS | ✗ | = routing_value |
-| `card_version` | INT | ✗ | เวอร์ชันการ์ด (>=1) |
-| `request_id` | NVARCHAR(128) CS_AS | ✗ | รหัสคำขอ |
-| `row_count` | INT | ✗ | จำนวนแถวในภาพ (0 = ว่างจริง ไม่ใช่ไม่มีภาพ) |
-| `captured_at` | DATETIME2(3) | ✗ | เวลาถ่ายภาพ (anchor ของ retention, default เวลาไทย ICT) |
-
-### 3.6 `approval.approval_snapshot` — แถวในภาพ (7 canonical)
-
-FK `snapshot_header_id` → header · `UQ_snap_bk` กัน business_key ซ้ำในภาพเดียว
-
-| ฟิลด์ | ชนิด | NULL? | เก็บค่าอะไร |
-|-------|------|:----:|------------|
-| `snapshot_id` | BIGINT IDENTITY | ✗ | PK |
-| `snapshot_header_id` | BIGINT | ✗ | FK → header |
-| `cycle_id` | CHAR(7) | ✗ | รอบเดือน (ซ้ำ header เพื่อ seek ไม่ต้อง join) |
-| `source_key` | NVARCHAR(128) CS_AS | ✗ | source |
-| `company_code` | NVARCHAR(64) CS_AS | ✗ | รหัสบริษัท |
-| `card_version` | INT | ✗ | เวอร์ชันการ์ด |
-| `business_key` | NVARCHAR(128) CS_AS | ✗ | รหัส record |
-| `record_name` | NVARCHAR(256) | ✓ | ชื่อ/คำอธิบาย |
-| `record_status` | NVARCHAR(64) | ✓ | สถานะค่าดิบ |
-| `effective_date` | DATE | ✓ | วันที่มีผล |
-| `attributes_json` | NVARCHAR(MAX) | ✓ | field พิเศษเป็น JSON (CHECK ISJSON) |
-| `source_as_of` | DATETIME2(3) | ✓ | ข้อมูล source สด ณ เวลาไหน |
-
-### 3.7 `dbo.non_sap_target` — ตารางปลายทางรวม (unified)
-
-รวมทุก source · `UQ_non_sap_active`: 1 (source, company, business_key) active ได้แถวเดียว
-
-| ฟิลด์ | ชนิด | NULL? | เก็บค่าอะไร |
-|-------|------|:----:|------------|
-| `row_sk` | BIGINT IDENTITY | ✗ | PK |
-| `source_key` | NVARCHAR(128) CS_AS | ✗ | business key (FK → source_registry) |
-| `company_code` | NVARCHAR(64) CS_AS | ✗ | business key |
-| `business_key` | NVARCHAR(128) CS_AS | ✗ | business key |
-| `record_name` | NVARCHAR(256) | ✓ | ชื่อ/คำอธิบาย |
-| `record_status` | NVARCHAR(64) | ✓ | สถานะค่าดิบ (hash ที่ raw) |
-| `effective_date` | DATE | ✓ | วันที่มีผล |
-| `attributes_json` | NVARCHAR(MAX) | ✓ | field พิเศษ JSON (CHECK ISJSON) |
-| `row_hash` | VARBINARY(32) | ✗ | SHA2_256 ของ canonical ใช้ตรวจว่าเปลี่ยนไหม |
-| `valid_from` | DATETIME2(3) | ✗ | เริ่มมีผลเวอร์ชันนี้ |
-| `valid_to` | DATETIME2(3) | ✓ | สิ้นสุด (NULL = ยัง active) |
-| `is_active` | BIT | ✗ | เวอร์ชันปัจจุบันไหม |
-| `row_state` | NVARCHAR(16) | ✗ | `ACTIVE` / `DELETED` |
-| `source_system` | NVARCHAR(16) | ✗ | default `NON_SAP` |
-| `cycle_id` | CHAR(7) | ✗ | รอบที่โหลด `YYYY-MM` |
-| `request_id` | NVARCHAR(128) CS_AS | ✗ | รหัสคำขอ |
-| `load_batch_key` | NVARCHAR(256) CS_AS | ✗ | คีย์ batch ที่โหลด |
-| `loaded_at` | DATETIME2(3) | ✗ | เวลาที่โหลด |
-| `source_as_of` | DATETIME2(3) | ✓ | ข้อมูล source สด ณ เวลาไหน |
-| `deleted_at` | DATETIME2(3) | ✓ | เวลาที่ mark DELETED |
-
-### 3.8 `ops.source_load_status` — สถานะโหลดล่าสุด (1 แถว/(source, company))
-
-| ฟิลด์ | ชนิด | NULL? | เก็บค่าอะไร |
-|-------|------|:----:|------------|
-| `source_key` | NVARCHAR(128) CS_AS | ✗ | PK |
-| `company_code` | NVARCHAR(64) CS_AS | ✗ | PK |
-| `last_cycle_id` | CHAR(7) | ✓ | รอบที่โหลดล่าสุด |
-| `last_result` | NVARCHAR(32) | ✓ | ผลล่าสุด เช่น `LOADED` / `CLOSED` / `FAILED_*` |
-| `last_loaded_at` | DATETIME2(3) | ✓ | เวลาที่โหลดสำเร็จล่าสุด |
-| `last_attempt_at` | DATETIME2(3) | ✓ | เวลาที่ลองล่าสุด (รวมที่ fail) |
-| `source_as_of` | DATETIME2(3) | ✓ | ข้อมูล source สด ณ เวลาไหน |
-| `active_rows` | INT | ✓ | จำนวน active ใน target |
-
-**logic:** `_upsert_status` ไม่ถอย `last_cycle_id` (เขียน cycle ใหม่เฉพาะเมื่อ >= เดิม)
-ใช้ผ่าน view `ops.v_source_freshness` → flag: NEVER_LOADED / CLOSED / FAILING / STALE / OK
-
-### 3.9 `approval.scan_load_log` — log การ merge ทุกครั้ง (append-only)
-
-| ฟิลด์ | ชนิด | NULL? | เก็บค่าอะไร |
-|-------|------|:----:|------------|
-| `log_id` | BIGINT IDENTITY | ✗ | PK |
-| `run_id` | NVARCHAR(64) | ✗ | uuid ต่อ 1 รอบ scan |
-| `cycle_id` | NVARCHAR(64) | ✗ | รอบเดือน |
-| `request_id` | NVARCHAR(128) | ✗ | รหัสคำขอ |
-| `company_code` | NVARCHAR(64) | ✓ | รหัสบริษัท |
-| `result` | NVARCHAR(32) | ✗ | `LOADED` / `SKIPPED_EMPTY_SOURCE` / `NO_CONFIG` / `REJECTED_OLDER_CYCLE` / `FAILED_DQ` / `CLOSED` / `SNAPSHOT*` / `FAILED_*` |
-| `source_count` | INT | ✓ | จำนวนแถวใน source |
-| `active_before` | INT | ✓ | active ใน target ก่อนโหลด |
-| `inserted_count` | INT | ✗ | จำนวน insert (default 0) |
-| `updated_count` | INT | ✗ | จำนวน update (default 0) |
-| `deleted_count` | INT | ✗ | จำนวน delete (default 0) |
-| `nochange_count` | INT | ✗ | จำนวนไม่เปลี่ยน (default 0) |
-| `dry_run` | BIT | ✗ | รันแบบ dry-run ไหม (default 0) |
-| `error_message` | NVARCHAR(2000) | ✓ | ข้อความ error |
-| `started_at` | DATETIME2(3) | ✗ | เวลาเริ่ม |
-| `finished_at` | DATETIME2(3) | ✗ | เวลาจบ (default เวลาไทย ICT) |
-
-### 3.10 `dbo.ods_hr_position` / `ods_source_b` / `ods_source_c` — ODS canonical
-
-ตารางต้นทาง ทุก source โครงเหมือนกันเป๊ะ · PK (company_code, business_key)
-
-| ฟิลด์ | ชนิด | NULL? | เก็บค่าอะไร |
-|-------|------|:----:|------------|
-| `company_code` | NVARCHAR(64) | ✗ | รหัสบริษัท (= routing) |
-| `business_key` | NVARCHAR(128) | ✗ | รหัส record (unique ต่อบริษัท) |
-| `record_name` | NVARCHAR(256) | ✓ | ชื่อ/คำอธิบายหลัก |
-| `record_status` | NVARCHAR(64) | ✓ | สถานะค่าดิบ |
-| `effective_date` | DATE | ✓ | วันที่มีผล |
-| `attributes_json` | NVARCHAR(MAX) | ✓ | field พิเศษ JSON (CHECK ISJSON) |
-| `source_as_of` | DATETIME2(3) | ✓ | ข้อมูล source สด ณ เวลาไหน |
-
-> merge ชี้ `src_view` มาที่ตารางนี้ตรงๆ ไม่ต้องมี view แปลง (contract check เช็กว่ามี 7 คอลัมน์นี้ครบ)
+รายละเอียดทุกตาราง/คอลัมน์: `docs/schema_reference.md` · เหตุผลของ WIDE: `docs/wide_layout.md`
 
 ---
 
-## 4. Merge logic โดยละเอียด (`unified_load.merge_one`)
+## 3. ปฏิทินของ 1 รอบ (cycle `YYYY-MM`)
 
-ลำดับ guard ก่อนแตะ target (เรียงตามที่โค้ดทำ):
+**cycle = เดือนที่ส่งการ์ด (วันที่ 25)** การ์ดต้องถูกตัดสินภายในเดือนนั้น แล้ว merge วันที่ 1 ของเดือนถัดไปด้วย cycle เดิม
+(เช่น ส่ง 25 พ.ย. = cycle `2026-11` → merge 1 ธ.ค. `--cycle 2026-11` → ตาราง `NON_SAP_202611` / `SAP_202611`)
 
-1. **validate cycle** ต้องเป็น `YYYY-MM`
-2. **อ่าน config** — ไม่มี → `NO_CONFIG`
-3. **cycle guard** — ถือ applock แล้วอ่าน `last_cycle_id` ถ้า cycle เก่ากว่า last → `REJECTED_OLDER_CYCLE`
-4. **ตรวจ snapshot header** — ไม่มีภาพ → `FAILED_NO_SNAPSHOT`; rows ไม่ตรง row_count → `FAILED_SNAPSHOT_INCOMPLETE`
-5. **DQ** — NULL key / business_key ซ้ำ → `FAILED_DQ`; ภาพว่าง (0 แถว) → `SKIPPED_EMPTY_SOURCE`
-6. **delete threshold guard** — ถ้าจะลบเกินเกณฑ์ → `FAILED_DELETE_THRESHOLD`
-7. **MERGE** — ทุก op scope ด้วย (source_key + company):
-   - `_close_changed` ปิดแถวที่ hash เปลี่ยนหรือเคย DELETED
-   - `_insert_new` insert ACTIVE สำหรับ key ที่ไม่มี active เหลือ
-   - `_delete_detect` key ที่หายจากภาพ → ปิดเก่า + insert แถว DELETED
-8. **upsert status + write log** ใน transaction เดียวกับ merge
+| เมื่อไร | งาน (Task) | คำสั่ง | ทำอะไร |
+|---|---|---|---|
+| ทุกวัน 04:00 | `ApprovalRetentionDaily` | `src/retention_purge.py` | ลบแถว log/snapshot เก่า (หัวข้อ 9) |
+| ทุกวัน 05:30 | `ApprovalSyncConfigDaily` | `src/sync_routing_from_sharepoint.py` | List → `routing_rule` (หัวข้อ 4) |
+| ทุกวัน 06:00 | `ApprovalExpireResendDaily` | `src/expire_and_resend.py` | การ์ดหมดอายุ → ส่งใบใหม่ (หัวข้อ 6) |
+| วันที่ 25 06:30 | `ApprovalSendMonthly` | `src/send_monthly.py` | ส่งการ์ดใบแรกของรอบให้ทุกบริษัทที่ active (หัวข้อ 5) |
+| วันที่ 1 03:00 | `ApprovalUnifiedMonthly` | `src/scan_unified.py` | merge + ปิดบริษัท + snapshot รายเดือน (หัวข้อ 8) |
 
-**closing run** (ปิดบริษัท) — ไม่อ่าน snapshot มาร์ค DELETED ทั้ง scope → `CLOSED`
+> wrapper `scheduler/run_monthly_unified.ps1` ใช้ **เดือนก่อนหน้า** เป็น cycle เมื่อไม่ส่ง `-Cycle` (ดู `scheduler/README.md`)
+> task ที่เลิกใช้และ `register_tasks.ps1` ถอนออกให้: `ApprovalEscalateAdminDaily` (escalate, หัวข้อ 7) และ `ApprovalScanLoadMonthly` (legacy)
 
 ---
 
-## 5. หลักการที่ยึดทั้งระบบ
+## 4. SharePoint List → `routing_rule` (sync)
 
-- **Collation CS_AS** บน key columns — `'AB01'` ≠ `'ab01'` + `CHECK` กัน trailing space
-- **ทุก query parameterized** — ค่าที่เป็น identifier (table/schema) ถูก validate ด้วย regex ก่อนต่อ string
-- **atomic transition** — ใช้ conditional UPDATE + เช็ก rowcount แทน lock
-- **idempotent ทุก flow** — รันซ้ำได้ (UQ constraint + cycle guard + audit claim)
-- **snapshot-on-send** — merge อ่านภาพ ณ ตอนส่งการ์ด ไม่ใช่ ODS สด
+### 4.1 List `Approver Config` (1 แถว = 1 บริษัท)
+
+| คอลัมน์ | ใครกรอก | หมายเหตุ |
+|---|---|---|
+| `Company` | user | รหัสบริษัท |
+| `CompanyName`, `ShortName` | user | ชื่อบริษัท (ต้องมี `CompanyName`) |
+| `System` | user | `SAP` / `NON_SAP` (เปลี่ยนไม่ได้หลังตั้งแล้ว) |
+| `DataOwnerEmail` | user | owner ผู้รับการ์ดและกดอนุมัติ (1 คน) |
+| `AdminEmail` | user | admin กดแทน owner ได้ (ไม่บังคับ; ต้องเป็นคนละคนกับ owner) |
+| `Active` | user | ปิดการส่งการ์ดโดยไม่ลบแถว |
+| `SyncStatus`, `SyncMessage` | **ระบบเขียน** | `OK`/`ERROR` + เหตุผล เช่น `synced; Source=SAP_0250` |
+
+**ไม่มีช่อง Source** ระบบหา source เองจาก Company + System (`src/source_discovery.py`): อ่านค่า `company_code` ที่มีจริงใน view
+`hr.v_sap_<ตัวเลข>` / `hr.v_non_sap_<ชื่อ>` แล้วลงทะเบียน source ใน `source_registry` ให้ถ้ายังไม่มี หลังตรวจว่าคอลัมน์ของ view ตรงกับตาราง snapshot/target
+(`src/source_registration.py`) object อื่นใน `hr` (demo, test, `sap_no_company`) ไม่ถูกเลือกเด็ดขาด
+
+### 4.2 กติกาของ sync
+
+| ผล | เงื่อนไข |
+|---|---|
+| แถวผ่าน → upsert `routing_rule` + เขียน `routing_rule_history` + `SyncStatus=OK` | ผ่านทุกข้อด้านล่าง |
+| ปฏิเสธ (`SyncStatus=ERROR`, **ไม่แตะ `routing_rule`**) | ไม่มี Company/CompanyName/System/Owner; System ไม่ใช่ SAP/NON_SAP; อีเมลผิดรูปแบบหรือโดเมนไม่อยู่ใน `SYNC_ALLOWED_DOMAINS` (ถ้าตั้ง); owner = admin; Company ซ้ำใน List; **ไม่พบข้อมูลบริษัทใน `hr` ตาม System** (พิมพ์ผิด/เลือก System ผิด/ข้อมูลยังไม่เข้า); บริษัทพบในหลาย source; คอลัมน์ view ไม่ตรงตาราง; source ถูกปิดใน registry; System ต่างจากที่มีใน DB |
+| เตือน `[WARN]` | owner/admin เปลี่ยนขณะมีการ์ด PENDING (ผู้รับใหม่ไม่ได้การ์ดใบเดิม) |
+| ไม่ลบ/ไม่ปิด rule เอง | แถวที่หายไปจาก List ไม่ถูกแตะ (ปิดด้วย `Active=No` หรือ `--deactivate-missing`) |
+
+---
+
+## 5. วันที่ 25: ส่งการ์ด (`send_monthly` → `send_card`)
+
+`send_monthly --cycle YYYY-MM` เลือก `routing_rule.active=1` ที่ `source_registry.active=1` แล้ว **ข้าม** บริษัทที่ปิดแล้ว
+(`closed_from_cycle <= cycle`) หรือมีการ์ดของ cycle นั้นแล้ว (ทุกสถานะ) ส่งทีละบริษัท บริษัทหนึ่งล้มไม่หยุดตัวอื่น (exit 1 ถ้ามีล้ม)
+
+ต่อบริษัท (`send_card`) ตามลำดับ:
+
+1. อ่าน config ของ (source, company) จาก `routing_rule` / `source_registry`
+2. **clone snapshot** จาก `hr.v_*` ลง `approval_snapshot_<system>` + header (`row_count`, `card_version`); ตรวจว่าคอลัมน์ของ view ตรงกับตาราง
+3. **export Excel** จาก snapshot ขึ้น SharePoint: `{SP_DOC_LIBRARY}/{SP_ROOT_FOLDER}/{cycle}/{source_key}_{company}_{cycle}.xlsx`
+   ซ่อนคอลัมน์ละเอียดอ่อนเป็นค่าเริ่มต้น (บัตรประชาชน ภาษี ประกันสังคม พาสปอร์ต ธนาคาร เงินเดือน/ค่าตอบแทน) ปรับด้วย `EXPORT_HIDE_COLUMNS`
+   ล้มได้ = ส่งการ์ดโดยไม่มีปุ่ม View
+4. ปั้น Adaptive Card; ยิง Power Automate **ถึง owner และ admin พร้อมกัน** (แต่ละคนมี `event_id` ของตัวเอง ใครกดก่อนชนะ)
+5. **บันทึก `approval_status` = `PENDING`** (หลังยิง PA สำเร็จ) `card_version=1`, `expires_at = ตอนนี้ + 24 ชม.`, `action=SENT`
+
+| โหมด | ผล |
+|---|---|
+| `send_monthly --dry-run` | พิมพ์แผนเท่านั้น ไม่เขียนอะไร |
+| `send_card --dry-run` | **ไม่ใช่ read-only** ข้ามแค่การยิง PA/export แต่ clone snapshot + บันทึก PENDING จริง (มีคำเตือน) ทำให้ `send_monthly` ข้ามบริษัทนั้นของรอบนี้ |
+
+---
+
+## 6. Callback: ผู้อนุมัติกดการ์ด
+
+`POST /approval/callback` (Bearer `CALLBACK_TOKEN`; token ว่าง = ปฏิเสธ 503 เว้นแต่ `CALLBACK_ALLOW_NO_AUTH=1` สำหรับ dev)
+
+ลำดับ: ตรวจ token → ตรวจ payload → หาการ์ดจาก `approval_status` → หา rule → ตรวจสิทธิ์ → `claim` audit → ประทับสถานะ → ปิด audit
+
+| ผลที่ตอบ | เมื่อ | บันทึก `approval_log` |
+|---|---|---|
+| HTTP 401 | ไม่มี/ผิด Bearer | — |
+| HTTP 503 | token ฝั่ง server ว่าง (ไม่ได้เปิด no-auth) | — |
+| HTTP 400 | payload ผิด (decision ไม่ใช่ APPROVE/REJECT, id ผิดรูปแบบ, `responder_email` ไม่ใช่อีเมล, ฟิลด์ยาวเกิน/มีอักขระควบคุม) หรือ `event_id` ซ้ำแต่ข้อมูลต่าง | — |
+| `UNAUTHORIZED_RESPONDER` + reason | `UNKNOWN_REQUEST` (ไม่มีการ์ด), `NO_ROUTING_CONFIG`, `NOT_OWNER_OR_ADMIN` | ไม่เขียน (ปฏิเสธก่อน claim) |
+| `DUPLICATE_IGNORED` | `event_id` นี้เคยถูกประมวลแล้ว (หรือกำลังประมวลไม่เกิน 300 วินาที) | ไม่เพิ่มแถว |
+| `REJECTED_STAMP` + reason | `NOT_PENDING` (ตัดสินไปแล้ว/หมดอายุแล้ว), `STALE_CARD` (card_version ไม่ใช่ใบล่าสุด), `EXPIRED` (เลย `expires_at`) | `processing_status = IGNORED`, เหตุผลที่ `error_type` |
+| `COMPLETED` | กดใบล่าสุดที่ PENDING และยังไม่หมดอายุ | `processing_status = COMPLETED` |
+| HTTP 500 `processing failed` | stamp/audit ล้ม | `FAILED` (เก็บเฉพาะชื่อ exception) retry ได้ |
+
+- สิทธิ์: owner หรือ admin ของ rule เทียบด้วย **Entra object id**; เทียบด้วย UPN ได้เฉพาะเมื่อตั้ง `CALLBACK_ALLOW_UPN_FALLBACK=1` และ rule ไม่มี object id (dev/POC)
+- admin กด → `responder_role=ADMIN`, `acted_on_behalf_of` = UPN ของ owner; owner กด → `OWNER`
+- ประทับสถานะ atomic: `UPDATE ... WHERE status='PENDING' AND card_version=... AND expires_at > เวลาที่กด`
+- `PROCESSING` ที่ค้างเกิน 300 วินาที (process เดิมตาย) retry เข้ารับช่วงต่อได้
+
+### state machine ของ `approval_status.status`
+
+```
+register_send ─► PENDING ─► APPROVED ─► (scan_unified: load_status = LOADED)
+                    ├─► REJECTED   (ไม่โหลด; ส่งใหม่ด้วยมือเท่านั้น)
+                    └─► EXPIRED ─► resend: PENDING (card_version+1)   [ก่อนวันที่ 1 ของเดือนถัดจาก cycle]
+                                └► คงค้าง EXPIRED (lapse)             [ตั้งแต่วันที่ 1 ของเดือนถัดจาก cycle]
+```
+`load_status` (หลัง APPROVED): `LOADED` / `SUPERSEDED` (มีใบใหม่กว่าของบริษัทเดียวกัน) / `SKIPPED_EMPTY_SOURCE` / `FAILED` (รันซ้ำจะหยิบใหม่)
+
+---
+
+## 7. งานรายวัน: expire / resend (และ escalate ที่เลิกใช้)
+
+**`expire_and_resend`** (06:00): หยิบการ์ด `PENDING` ที่ `now >= expires_at` →
+`mark_expired` (atomic) → ถ้ายังไม่ถึงวันที่ 1 ของเดือนถัดจาก cycle: ส่งใหม่ผ่าน `send_card` เป็น `card_version+1`
+(clone snapshot ใหม่ ณ ตอนนั้น, `resend_count+1`, `action=RESEND`, ใบเก่าใช้ไม่ได้ → `STALE_CARD`) · ถ้าถึงแล้ว: `LAPSED` คง `EXPIRED` ไม่ส่งใหม่
+ใบที่ resend ล้มบันทึกเป็น error แล้วไปใบถัดไป
+
+**`escalate_to_admin` — เลิกใช้ (legacy, ไม่อยู่ใน scheduler)** การ์ดทุกใบ (ส่งครั้งแรกและส่งใหม่ทุกวัน) ส่งถึง owner และ admin พร้อมกันอยู่แล้ว
+ส่วน escalate ส่งการ์ดใบใหม่ (`card_version+1`) ให้ admin คนเดียว ทำให้การ์ดของ owner เป็น `STALE_CARD` โดยไม่ได้ใบใหม่ จึงเลิกใช้
+โค้ดยังอยู่สำหรับรันมือ (`src/escalate_to_admin.py`) และคอลัมน์ `approval_status.escalated_at` ยังอยู่แต่ไม่มีงานตั้งค่าแล้ว
+
+| flag | `expire_and_resend` (และ `resubmit_card`, `escalate_to_admin`) |
+|---|---|
+| `--dry-run` | แผนล้วน (`[PLAN] ...`) ไม่เขียน DB ไม่ส่งอะไร |
+| `--no-send` | ทำกับ DB จริง (EXPIRED + clone + บันทึกการ์ดใหม่) แต่ไม่ยิง PA — ใช้ทดสอบ |
+| `--now <ISO>` | จำลองเวลา (ไม่มี offset = ICT) มีผลกับการเทียบ `expires_at` และเส้นตัดรายเดือนเท่านั้น |
+
+### 7.1 ส่งการ์ดใหม่หลัง REJECT / EXPIRED (`resubmit_card`, ผู้ดูแลสั่งเอง)
+
+ไม่มีการส่งใหม่อัตโนมัติ: REJECT แปลว่าข้อมูลใน `hr` ต้องถูกตรวจ/แก้ก่อน ลำดับ: owner กด Reject → ทีม data แก้และโหลด `hr` ใหม่ →
+ผู้ดูแลรัน `src/resubmit_card.py --source-key K --routing-value C --cycle YYYY-MM` → owner กด Approve → รัน `scan_unified --cycle` ของรอบเดิม
+(ถ้าตารางรายเดือนของรอบนั้นมีแล้ว ใช้ `snapshot_unified.py --overwrite`)
+
+| เรื่อง | พฤติกรรม |
+|---|---|
+| ส่งใหม่ได้เมื่อ | การ์ดของรอบเป็น `REJECTED` หรือ `EXPIRED` (รวมที่ค้างหลังเส้นตัดรายเดือน) และ rule ของบริษัทยัง active |
+| ทำอะไร | ผ่าน `send_card` เป็น `card_version+1`: clone snapshot ใหม่จาก `hr` ณ ตอนนั้น, export Excel, ส่งถึง owner + admin, การ์ดกลับเป็น `PENDING` (`resend_count+1`, `action=RESEND`, ล้าง `responded_by`/`responder_role`/`load_status`) |
+| กันชนกัน | เขียนทับเฉพาะถ้าการ์ดยังอยู่สถานะ/เวอร์ชันที่อ่านมา ไม่งั้น `RACE_LOST` ไม่เขียนอะไร |
+| ผลลัพธ์ | `RESUBMITTED` · `PLANNED` (`--dry-run`) · `NOT_FOUND` (ไม่มีการ์ดของรอบนั้น) · `NOT_RESUBMITTABLE` (PENDING/APPROVED) · `RACE_LOST` — exit 0 เมื่อ `RESUBMITTED`/`PLANNED`, 1 อื่นๆ, 2 error |
+| flag | `--dry-run` แผนล้วน · `--no-send` ทำกับ DB จริงแต่ไม่ยิง PA · `--expiry-hours` |
+
+---
+
+## 8. วันที่ 1: `scan_unified --cycle YYYY-MM`
+
+1. **เลือกการ์ด**: `APPROVED` ของ cycle, `responded_at < cutoff` (default = ตอนนี้ เวลาไทย), `load_status` ไม่ใช่ `LOADED`/`SUPERSEDED`
+   ใบล่าสุดต่อ (source, company) ชนะ (เทียบ `responded_at` แล้ว `card_version`)
+2. **`unified_load.merge_one`** ต่อใบ อ่านจาก snapshot ของ `card_version` ที่ถูก APPROVE ตามลำดับ guard:
+
+| ลำดับ | ตรวจ | ผลเมื่อไม่ผ่าน (`scan_load_log.result`) |
+|---|---|---|
+| 1 | cycle เป็น `YYYY-MM` | `SystemExit` |
+| 2 | มี source ที่ active และ rule ที่ active; ตาราง snapshot/target คอลัมน์ตรงกัน | `NO_CONFIG` |
+| 3 | ถือ applock ของ (source, company) | `FAILED_LOCK` |
+| 4 | cycle guard: cycle < `last_cycle_id` ของคู่นี้ (ไม่ใช่รอบปิด) | `REJECTED_OLDER_CYCLE` |
+| 5 | มี snapshot header ของ cv นั้น / จำนวนแถวจริง = `header.row_count` | `FAILED_NO_SNAPSHOT` / `FAILED_SNAPSHOT_INCOMPLETE` |
+| 6 | DQ: `business_key`/`company_code` NULL หรือ `business_key` ซ้ำ | `FAILED_DQ` |
+| 7 | snapshot ว่าง (0 แถว) | `SKIPPED_EMPTY_SOURCE` (ไม่แตะ target) |
+| 8 | delete threshold: จะปิดแถวมากกว่า `SCAN_DELETE_MIN` (10) **และ** มากกว่า `SCAN_DELETE_PCT` (20%) ของ ACTIVE (หรือ `source_registry.delete_threshold_pct`) | `FAILED_DELETE_THRESHOLD` |
+| 9 | exception อื่น | `FAILED_EXCEPTION` (เก็บเฉพาะชื่อ exception + SQLSTATE) |
+| ผ่านทั้งหมด | merge ใน transaction เดียว | `LOADED` |
+
+   merge 3 ขั้น (scope ด้วย `source_key` + `company_code` เสมอ): ปิดเวอร์ชันที่ `row_hash` เปลี่ยน (หรือแถวที่เคย DELETED) → insert เวอร์ชันใหม่ของแถวใหม่/ที่เปลี่ยน →
+   แถวที่หายจาก snapshot: ปิดของเดิมแล้วเพิ่มแถว `DELETED` (ไม่ลบจริง) · เขียน `ops.source_load_status` + `approval.scan_load_log` (insert/update/delete/nochange)
+   ผล `LOADED`/`SKIPPED_EMPTY_SOURCE` → `load_status` ตามนั้น; ผลอื่น → `FAILED` (นับเป็น fail ของรอบ)
+3. **ปิดบริษัท (closure)**: rule ที่ยัง active และ `closed_from_cycle <= cycle` และยังไม่ `CLOSED` → ทุกแถว ACTIVE เป็น `DELETED` ไม่อ่าน snapshot และข้าม delete threshold → `CLOSED`
+   ปิดบริษัทจริง: ตั้ง `closed_from_cycle` (SQL มือ) **ขณะ rule ยัง active** → รันงานปิด → จึงตั้ง `Active=No` ใน List (`send_monthly` ข้ามบริษัทที่ปิดแล้ว)
+4. **snapshot รายเดือน** (`snapshot_unified.snapshot_all`; เฉพาะเมื่อไม่มี merge/closure ล้ม): แต่ละระบบ NON_SAP / SAP
+
+| กรณี | ผล |
+|---|---|
+| guard ต่อคู่ (source, company) ที่ active: ทุกคู่ต้องมีผลสำเร็จของ cycle นี้ (`LOADED`/`CLOSED`/`SKIPPED_EMPTY_SOURCE`) | ไม่ครบ → `SNAPSHOT_BLOCKED` (A = ยังไม่มีผล เช่น ยังไม่กด/ถูก REJECT, B = โหลดไม่สำเร็จ, C = เคย LOADED แต่รอบนี้ว่าง) ข้ามได้ด้วย `--force` |
+| ตารางของเดือนนั้นมีอยู่แล้ว | `SNAPSHOT_SKIPPED` ยกเว้น `--overwrite` (สลับแบบ atomic ผ่านตาราง `__tmp`) |
+| ระบบมี rule WIDE + CANONICAL active ปนกัน | `SNAPSHOT_BLOCKED` (mixed layouts) |
+| ระบบไม่มี rule active เลย | ยังถ่ายถ้าตารางปลายทางของระบบนั้นมีแถว `is_active=1` (เช่น ทุกบริษัทปิดหรือ Active = No แล้ว); `SNAPSHOT_NOT_APPLICABLE` เฉพาะ SAP ที่ไม่มีทั้ง rule active และแถว active (ไม่เคยมีข้อมูล SAP) |
+| สำเร็จ | `NON_SAP_<yyyyMM>` / `SAP_<yyyyMM>` = ทุก `is_active=1` ของตารางปลายทาง + PK (`source_key`, `company_code`, `business_key`) |
+
+| exit code ของ `scan_unified` | ความหมาย |
+|---|---|
+| 0 | เรียบร้อย |
+| 1 | มี merge/closure/snapshot ล้ม |
+| 2 | merge สำเร็จ แต่ snapshot รายเดือนถูก BLOCKED |
+
+บริษัทที่การ์ดถูก REJECT (หรือค้าง EXPIRED) ไม่ถูกโหลด และทำให้ snapshot ของระบบนั้น BLOCKED (กลุ่ม A ข้อความแสดงสถานะการ์ด เช่น `SAP_0750/0750(REJECTED)`)
+แก้ด้วยการส่งใหม่ (หัวข้อ 7.1) แล้วรัน `scan_unified --cycle` ของรอบเดิมซ้ำ หรือยืนยันข้ามด้วย `--force` หรือปิด rule ของบริษัทนั้น
+
+---
+
+## 9. งานดูแล
+
+| งาน | รายละเอียด |
+|---|---|
+| retention (`src/retention_purge.py`, 04:00) | ลบ `scan_load_log`, `approval_log` และ snapshot ของการ์ดที่จบแล้ว (REJECTED, EXPIRED, APPROVED+LOADED) ที่เก่ากว่า 365 วัน (`--days`, ขั้นต่ำ 30) ทีละ batch; มี `--dry-run` |
+| freshness | `ops.source_load_status` (ผลโหลดล่าสุดต่อ source+company) และ view `ops.v_source_freshness` / `ops.v_source_sla_history` (flag `NEVER_LOADED`/`CLOSED`/`FAILING`/`STALE`/`OK`) ครอบคลุมทั้ง SAP และ NON_SAP (คอลัมน์ `source_system`) |
+| ประวัติผู้อนุมัติ | `approval.routing_rule_history` (ค่าเดิม/ใหม่ + ใครแก้ใน List) |
+
+---
+
+## 10. หลักที่ยึดทั้งระบบ (ใช้เป็นฐาน test case)
+
+- **Collation CS_AS** บนคอลัมน์ key: `AB01` ≠ `ab01`; มี CHECK กัน space ท้าย
+- **ทุก query ใช้ parameter**; ชื่อตาราง/คอลัมน์ที่ต่อ string ผ่าน whitelist หรือ regex เท่านั้น (ชื่อคอลัมน์มาจาก `sys.columns` และตรวจ `[A-Za-z_][A-Za-z0-9_]*`)
+- **atomic transition**: conditional `UPDATE` + ตรวจ rowcount แทน lock (callback ชน expire ชน resubmit)
+- **idempotent**: `event_id` (PK ใน `approval_log`), unique index การ์ด 1 ใบต่อบริษัทต่อ cycle (`UX_status_one_card_per_company`), cycle guard, `send_monthly` ข้ามบริษัทที่ส่งแล้ว
+- **ไม่เก็บค่าข้อมูลพนักงานใน log**: `error_message` / `error_type` เก็บเฉพาะชื่อ exception + SQLSTATE
+- **เวลาทั้งระบบเป็นเวลาไทย (ICT)** เก็บเป็น naive datetime
+- **ข้อมูลละเอียดอ่อน**: ไฟล์ Excel ซ่อนคอลัมน์ละเอียดอ่อนเป็นค่าเริ่มต้น แต่ตารางปลายทางเก็บครบ (ยังไม่ได้ตั้ง masking/สิทธิ์ระดับตาราง)
+
+### ข้อจำกัดที่รู้ (ตรวจกับโค้ดแล้ว)
+
+| เรื่อง | พฤติกรรมปัจจุบัน |
+|---|---|
+| `scan_unified --dry-run` | ไม่เขียน target/status แต่ guard ที่ล้มอาจเขียนแถว log และการ์ดซ้ำของบริษัทเดียวกันอาจถูกมาร์ค `SUPERSEDED` |
+| แถวใน `approval_log` ก่อนเพิ่มสถานะ `IGNORED` | การกดที่ถูกละเลยยังเป็น `COMPLETED` (แยกย้อนหลังไม่ได้) |
+
+---
+
+## 11. เอกสารที่เกี่ยวข้อง
+
+| เอกสาร | เนื้อหา |
+|---|---|
+| `README.md` | ติดตั้งและเริ่มใช้งาน · `HOW_TO_RUN.md` คู่มือรันทีละงาน |
+| `docs/wide_layout.md` | โครงสร้าง WIDE, การเพิ่ม/ลดบริษัท, เมื่อ `hr` เปลี่ยนคอลัมน์ |
+| `docs/schema_reference.md` | ทุกตาราง/คอลัมน์/constraint |
+| `docs/design_unified_target.md`, `docs/design_approval_snapshot.md` | ดีไซน์ merge (SCD2) และ snapshot ตอนส่งการ์ด |
+| `docs/unified_operations_guide.md` | คู่มือ merge/snapshot/log สำหรับผู้ดูแล + แก้ปัญหา |
+| `docs/flow_reference.md`, `docs/log_flow.md`, `docs/log_logic_detail.md` | รายละเอียดแต่ละ flow และ log |
+| `docs/sharepoint_config_list_setup.md`, `docs/sharepoint_export_setup.md`, `docs/callback_tunnel_setup.md` | ตั้งค่า List, Excel export, callback |
+| `docs/design_retention.md`, `docs/design_scan_load.md` | retention และ scan/load แบบ legacy |
+| `sandbox/TEST_LADDER.md` | ลำดับทดสอบ + สถานการณ์ end-to-end ตามปฏิทิน |
+| `docs/test_results_events.md` | ผลทดสอบในอดีตและปัญหาที่เคยเจอ |

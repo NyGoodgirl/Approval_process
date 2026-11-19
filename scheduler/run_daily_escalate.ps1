@@ -1,8 +1,11 @@
 <#
 .SYNOPSIS
-  Wrapper รายวันสำหรับ escalation — เรียกโดย Windows Task Scheduler
+  [LEGACY — ไม่ลงทะเบียนใน scheduler แล้ว] wrapper ของ escalation
 
 .DESCRIPTION
+  เลิกใช้: การ์ดทุกใบ (ส่งครั้งแรกและส่งใหม่ทุกวัน) ส่งถึง owner และ admin พร้อมกันอยู่แล้ว
+  escalate ส่งการ์ดใบใหม่ให้ admin คนเดียว ซึ่งทำให้การ์ดของ owner ใช้ไม่ได้ (STALE_CARD)
+  register_tasks.ps1 ถอน task ApprovalEscalateAdminDaily ออกให้ ไฟล์นี้เก็บไว้รันมือเท่านั้น
   รัน src/escalate_to_admin.py (ยิง Power Automate จริง) แล้ว log ผลลง scheduler/logs
   job จะ escalate เฉพาะเมื่อ "ใกล้วันที่ 1" (ภายใน ESCALATE_LEAD_DAYS วัน) เท่านั้น —
   รันทุกวันได้ปลอดภัย วันที่ไม่เข้าหน้าต่างจะไม่ทำอะไร (in_window=false).
@@ -11,7 +14,7 @@
   - เก็บ exit code ของ Python เป็น exit code ของสคริปต์
 
 .PARAMETER DryRun
-  ส่ง --dry-run (ไม่ยิง PA) — ใช้ทดสอบ wrapper อย่างปลอดภัย
+  ส่ง --dry-run (ดูแผนเท่านั้น ไม่แก้ DB ไม่ยิง PA)
 
 .PARAMETER SourceKey
   จำกัดเฉพาะ source_key (ส่งต่อให้ --source-key) — เว้นว่าง = ทุก source

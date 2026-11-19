@@ -17,6 +17,6 @@ $ProjectRoot = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Pa
 $SrcDir = Join-Path $ProjectRoot "src"
 
 Write-Host "เปิด callback endpoint ที่ http://${ListenHost}:$Port  (Ctrl+C เพื่อปิด)"
-Write-Host "endpoint รับผล: POST /callback  (Bearer = CALLBACK_TOKEN ใน .env)"
+Write-Host "endpoint รับผล: POST /approval/callback  (Bearer = CALLBACK_TOKEN ใน .env)"
 & py -m uvicorn callback_app:app --app-dir $SrcDir --host $ListenHost --port $Port
 exit $LASTEXITCODE

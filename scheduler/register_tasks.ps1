@@ -1,12 +1,12 @@
 <#
 .SYNOPSIS
-  ลงทะเบียน (หรือถอน) Windows Scheduled Tasks สองตัวสำหรับระบบ approval
+  ลงทะเบียน (หรือถอน) Windows Scheduled Tasks ของระบบ approval (5 งาน)
 
 .DESCRIPTION
-  สร้าง 4 task:
+  สร้าง 5 task:
+    0) ApprovalSyncConfigDaily    — sync SharePoint List → routing_rule   ทุกวัน 05:30
+    0b) ApprovalSendMonthly       — send_monthly ส่งการ์ดใบแรกของรอบ     วันที่ 25 06:30
     1) ApprovalExpireResendDaily  — รัน run_daily_expire.ps1     ทุกวัน 06:00
-    1b) ApprovalEscalateAdminDaily — รัน run_daily_escalate.ps1  ทุกวัน 07:00
-       (ส่งการ์ดให้ admin เมื่อ owner ยังไม่กดใกล้วันที่ 1; job self-gate ด้วย lead-days)
     2) ApprovalUnifiedMonthly     — รัน run_monthly_unified.ps1  วันที่ 1 ของเดือน 03:00
        (scan APPROVED → merge ทุก source เข้า non_sap_target → ปิดบริษัท → snapshot)
     3) ApprovalRetentionDaily     — รัน run_daily_retention.ps1  ทุกวัน 04:00
@@ -14,8 +14,10 @@
   idempotent: ถ้ามี task ชื่อเดิมอยู่ -> ถอนก่อนแล้วสร้างใหม่
   path ทั้งหมด resolve จากตำแหน่งสคริปต์ (ไม่พึ่ง cwd)
 
-  หมายเหตุ: task เดิม ApprovalScanLoadMonthly (scan_load.py -> hr_position_target) ถูกเลิกใช้แล้ว
-  — HR_POSITION ไหลผ่าน scan_unified เข้า non_sap_target เหมือน source อื่น. สคริปต์นี้ยังถอน
+  หมายเหตุ: task ApprovalEscalateAdminDaily เลิกใช้แล้ว (การ์ดทุกใบส่งถึง owner และ admin พร้อมกันอยู่แล้ว
+  และ escalate ทำให้การ์ดของ owner ใช้ไม่ได้) สคริปต์นี้ถอน task ชื่อนั้นออกให้ ไม่ลงทะเบียนใหม่.
+  task เดิม ApprovalScanLoadMonthly (scan_load.py -> hr_position_target) ถูกเลิกใช้แล้ว
+  — ทุก source ไหลผ่าน scan_unified. สคริปต์นี้ยังถอน
   task ชื่อนั้นออกให้ (กัน orphan จากการติดตั้งเดิม) แต่ไม่ลงทะเบียนใหม่.
 
   ⚠️ ต้องรัน PowerShell แบบ Administrator (Register-ScheduledTask ต้องสิทธิ์ admin)
@@ -49,7 +51,6 @@ param(
     [string]$SendTime    = "06:30",   # ส่งการ์ดใบแรกของรอบ (หลัง sync 05:30)
     [int]$SendDay        = 25,        # วันที่ของเดือนที่ส่งการ์ดใบแรก (รอบ = เดือนนั้น)
     [string]$ExpireTime  = "06:00",
-    [string]$EscalateTime = "07:00",  # escalation รายวัน (job self-gate: ทำงานเฉพาะใกล้วันที่ 1)
     [string]$UnifiedTime = "03:00",   # scan_unified: scan APPROVED → merge → closures → snapshot
     [int]$UnifiedDay     = 1,         # วันที่ของเดือนที่รัน unified (default วันที่ 1)
     [string]$RetentionTime = "04:00"  # retention รายวัน (หลัง unified)
@@ -61,14 +62,13 @@ $ScriptDir    = Split-Path -Parent $MyInvocation.MyCommand.Path
 $SyncConfigWrap = Join-Path $ScriptDir "run_daily_sync_config.ps1"
 $SendWrap      = Join-Path $ScriptDir "run_monthly_send.ps1"
 $ExpireWrap    = Join-Path $ScriptDir "run_daily_expire.ps1"
-$EscalateWrap  = Join-Path $ScriptDir "run_daily_escalate.ps1"
 $UnifiedWrap   = Join-Path $ScriptDir "run_monthly_unified.ps1"
 $RetentionWrap = Join-Path $ScriptDir "run_daily_retention.ps1"
 
 $TaskSyncConfig = "ApprovalSyncConfigDaily"
 $TaskSend      = "ApprovalSendMonthly"
 $TaskExpire    = "ApprovalExpireResendDaily"
-$TaskEscalate  = "ApprovalEscalateAdminDaily"
+$TaskEscalate  = "ApprovalEscalateAdminDaily"   # legacy — ถอนออกเท่านั้น ไม่ลงทะเบียนใหม่
 $TaskScan      = "ApprovalScanLoadMonthly"   # legacy — ถอนออกเท่านั้น ไม่ลงทะเบียนใหม่
 $TaskUnified   = "ApprovalUnifiedMonthly"
 $TaskRetention = "ApprovalRetentionDaily"
@@ -97,12 +97,12 @@ if ($Unregister) {
 if (-not (Test-Path $SyncConfigWrap)) { Write-Error "ไม่พบ $SyncConfigWrap"; exit 1 }
 if (-not (Test-Path $SendWrap))      { Write-Error "ไม่พบ $SendWrap";      exit 1 }
 if (-not (Test-Path $ExpireWrap))    { Write-Error "ไม่พบ $ExpireWrap";    exit 1 }
-if (-not (Test-Path $EscalateWrap))  { Write-Error "ไม่พบ $EscalateWrap";  exit 1 }
 if (-not (Test-Path $UnifiedWrap))   { Write-Error "ไม่พบ $UnifiedWrap";   exit 1 }
 if (-not (Test-Path $RetentionWrap)) { Write-Error "ไม่พบ $RetentionWrap"; exit 1 }
 
-# legacy: ถ้ามี task scan เดิมค้างอยู่ ถอนออก (ไม่ลงทะเบียนใหม่) — HR ไหลผ่าน unified แล้ว
+# legacy: ถ้ามี task scan / escalate เดิมค้างอยู่ ถอนออก (ไม่ลงทะเบียนใหม่)
 Remove-TaskIfExists $TaskScan
+Remove-TaskIfExists $TaskEscalate
 
 # รันในสิทธิ์ของผู้ใช้ปัจจุบัน (ต้องมี .env + network เข้าถึง Azure SQL/PA)
 $User = "$env:USERDOMAIN\$env:USERNAME"
@@ -149,18 +149,6 @@ Register-ScheduledTask -TaskName $TaskExpire -Action $ActionExpire `
     -Description "Flow 4: expire การ์ดหมดอายุ + resend (ยิง Power Automate) ทุกวัน" | Out-Null
 Write-Host "ลงทะเบียน: $TaskExpire (ทุกวัน $ExpireTime)"
 
-# --- 1b) daily escalate (ส่งให้ admin เมื่อใกล้วันที่ 1; job self-gate ด้วย lead-days) ---
-Remove-TaskIfExists $TaskEscalate
-$ActionEscalate = New-ScheduledTaskAction -Execute "powershell.exe" `
-    -Argument ("-NoProfile -ExecutionPolicy Bypass -File `"{0}`"" -f $EscalateWrap)
-$TriggerEscalate = New-ScheduledTaskTrigger -Daily -At $EscalateTime
-$SettingsEscalate = New-ScheduledTaskSettingsSet -StartWhenAvailable `
-    -DontStopOnIdleEnd -ExecutionTimeLimit (New-TimeSpan -Hours 1)
-Register-ScheduledTask -TaskName $TaskEscalate -Action $ActionEscalate `
-    -Trigger $TriggerEscalate -Settings $SettingsEscalate -User $User -RunLevel Limited `
-    -Description "Escalation: ส่งการ์ดให้ admin เมื่อ owner ยังไม่กดใกล้วันที่ 1 (ยิง Power Automate) ทุกวัน" | Out-Null
-Write-Host "ลงทะเบียน: $TaskEscalate (ทุกวัน $EscalateTime)"
-
 # --- 2) monthly unified (scan APPROVED → merge → closures → snapshot) วันที่ $UnifiedDay ---
 Remove-TaskIfExists $TaskUnified
 $ActionUnified = New-ScheduledTaskAction -Execute "powershell.exe" `
@@ -193,5 +181,5 @@ Register-ScheduledTask -TaskName $TaskRetention -Action $ActionRetention `
 Write-Host "ลงทะเบียน: $TaskRetention (ทุกวัน $RetentionTime)"
 
 Write-Host ""
-Write-Host "เสร็จ. ตรวจได้ด้วย: Get-ScheduledTask -TaskName $TaskExpire,$TaskEscalate,$TaskUnified,$TaskRetention"
+Write-Host "เสร็จ. ตรวจได้ด้วย: Get-ScheduledTask -TaskName $TaskSyncConfig,$TaskSend,$TaskExpire,$TaskUnified,$TaskRetention"
 Write-Host "ดู log ที่: $ScriptDir\logs"

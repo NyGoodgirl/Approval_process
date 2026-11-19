@@ -85,9 +85,11 @@ GO
 -- -----------------------------------------------------------------------------
 -- ops.v_source_freshness — ปัจจุบัน + SLA flag
 -- -----------------------------------------------------------------------------
+-- ครอบคลุมทั้ง SAP และ NON_SAP (เดิมกรอง NON_SAP อย่างเดียว; ดู sql/migrate_freshness_all_systems.sql)
 CREATE OR ALTER VIEW [ops].[v_source_freshness] AS
 SELECT
     r.source_key, r.routing_value AS company_code,
+    COALESCE(r.source_system, reg.source_system) AS source_system,
     reg.expected_refresh_days, reg.grace_days,
     s.last_cycle_id, s.last_result, s.last_loaded_at, s.source_as_of, s.active_rows,
     DATEDIFF(DAY, COALESCE(s.source_as_of, s.last_loaded_at), DATEADD(HOUR,7,SYSUTCDATETIME()))
@@ -105,7 +107,7 @@ FROM [approval].[routing_rule] r
 JOIN [approval].[source_registry] reg ON reg.source_key = r.source_key
 LEFT JOIN [ops].[source_load_status] s
        ON s.source_key = r.source_key AND s.company_code = r.routing_value
-WHERE r.active = 1 AND reg.active = 1 AND reg.source_system = 'NON_SAP';
+WHERE r.active = 1 AND reg.active = 1;
 GO
 
 -- -----------------------------------------------------------------------------

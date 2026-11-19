@@ -135,7 +135,7 @@ BEGIN
         received_at     DATETIME2(3)    NOT NULL CONSTRAINT DF_log_received_at DEFAULT (DATEADD(HOUR,7,SYSUTCDATETIME())),
         source_key          NVARCHAR(128)  COLLATE Latin1_General_100_CS_AS  NULL,
         routing_value       NVARCHAR(256)  COLLATE Latin1_General_100_CS_AS  NULL,
-        processing_status   NVARCHAR(32)    NOT NULL,  -- PROCESSING/COMPLETED/FAILED (claim→PROCESSING, complete→COMPLETED, fail→FAILED)
+        processing_status   NVARCHAR(32)    NOT NULL,  -- PROCESSING/COMPLETED/FAILED/IGNORED (claim→PROCESSING, complete→COMPLETED, fail→FAILED, ignore→IGNORED)
         processed_at    DATETIME2(3)    NULL,
         error_type          NVARCHAR(200)   NULL,   -- ชื่อ exception class ตอน FAILED
         retry_count         INT             NOT NULL CONSTRAINT DF_log_retry_count DEFAULT (0),
@@ -306,7 +306,7 @@ IF NOT EXISTS (SELECT 1 FROM sys.check_constraints
                  AND parent_object_id = OBJECT_ID(N'[approval].[approval_log]'))
     ALTER TABLE [approval].[approval_log]
         ADD CONSTRAINT CK_approval_log_proc_status CHECK (processing_status IN
-            ('PROCESSING','COMPLETED','FAILED'));
+            ('PROCESSING','COMPLETED','FAILED','IGNORED'));
 GO
 IF NOT EXISTS (SELECT 1 FROM sys.check_constraints
                WHERE name = N'CK_approval_log_card_version'

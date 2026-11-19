@@ -41,6 +41,7 @@ _SNAP_SCHEMA = _safe_schema(os.environ.get("SNAPSHOT_SCHEMA", "dbo"), "SNAPSHOT_
 _RULE = f"[{_SCHEMA}].[routing_rule]"
 _REG = f"[{_SCHEMA}].[source_registry]"
 _SCAN_LOG = f"[{_SCHEMA}].[scan_load_log]"
+_CARDS = f"[{_SCHEMA}].[approval_status]"
 _STATUS = "[ops].[source_load_status]"
 _TARGET = ts.target_table("NON_SAP")  # default; snapshot() picks the table per system
 _SOURCE_SYSTEM = "NON_SAP"
@@ -119,14 +120,35 @@ def run_guard(cur, cycle: str, system: str = "NON_SAP") -> Dict[str, Any]:
                 + [f"{s}/{c}({r})" for s, c, r in group_b]
                 + [f"{s}/{c}" for s, c in group_c])
     return {"ok": len(blocking) == 0, "blocking": blocking,
-            "group_a": group_a, "group_b": group_b, "group_c": group_c}
+            "group_a": group_a, "group_b": group_b, "group_c": group_c,
+            "group_a_card": _card_states(cur, cycle, group_a)}
+
+
+def _card_states(cur, cycle: str, pairs: List[Tuple[str, str]]) -> Dict[str, str]:
+    """Card status of each group-A pair ("source/company" -> PENDING/REJECTED/... or NO_CARD).
+
+    Group A only says "no load result"; the card tells the operator what to chase:
+    NO_CARD / PENDING = waiting for the owner, REJECTED / EXPIRED = needs resubmit_card.py.
+    """
+    out: Dict[str, str] = {}
+    for sk, co in pairs:
+        cur.execute(
+            f"SELECT status FROM {_CARDS} WHERE cycle_id = ? AND source_key = ? AND routing_value = ?",
+            cycle, sk, co)
+        r = cur.fetchone()
+        out[f"{sk}/{co}"] = r[0] if r else "NO_CARD"
+    return out
 
 
 def _format_alert(g: Dict[str, Any]) -> str:
     lines = []
     if g["group_a"]:
-        lines.append("  [A] ไม่มีผล scan (ตามคนส่งไฟล์/อนุมัติ): "
-                     + ", ".join(f"{s}/{c}" for s, c in g["group_a"]))
+        cards = g.get("group_a_card") or {}
+        lines.append("  [A] ไม่มีผล scan (สถานะการ์ดในวงเล็บ): "
+                     + ", ".join(f"{s}/{c}({cards.get(f'{s}/{c}', '?')})" for s, c in g["group_a"]))
+        if any(v in ("REJECTED", "EXPIRED") for v in cards.values()):
+            lines.append("      REJECTED/EXPIRED = ส่งการ์ดใหม่ด้วย src/resubmit_card.py แล้วรัน scan_unified ของรอบนี้ซ้ำ "
+                         "หรือยืนยันข้ามด้วย --force")
     if g["group_b"]:
         lines.append("  [B] ยังไม่โหลดสำเร็จ (รัน merge / NO_CONFIG,BAD_CONFIG=แก้ config): "
                      + ", ".join(f"{s}/{c}({r})" for s, c, r in g["group_b"]))
@@ -218,8 +240,13 @@ def snapshot(cycle: str, *, overwrite: bool = False, force: bool = False,
     conn.autocommit = True
     cur = conn.cursor()
     got_lock = False
-    # WIDE system: copy the wide target; its column list comes from the table itself
-    wide = _system_has_wide_sources(cur, system)
+    # WIDE system: copy the wide target; its column list comes from the table itself.
+    # A system with no active rule at all (every company switched off or closed) still has rows
+    # in the wide target, so it is snapshotted as WIDE too; falling back to the legacy table here
+    # would silently write an empty snapshot.
+    wide = _system_has_wide_sources(cur, system) or (
+        not _system_has_canonical_sources(cur, system)
+        and wl.table_exists(cur, wl.target_table(system)))
     if wide:
         target = wl.target_table(system)
         if not allow_mixed and _system_has_canonical_sources(cur, system):
@@ -372,18 +399,36 @@ def has_expected_pairs(cycle: str, system: str) -> bool:
         conn.close()
 
 
+def _target_has_active_rows(system: str) -> bool:
+    """True if the WIDE final table of this system exists and has any is_active=1 row."""
+    conn = connect()
+    try:
+        cur = conn.cursor()
+        target = wl.target_table(system)
+        if not wl.table_exists(cur, target):
+            return False
+        cur.execute(f"SELECT TOP 1 1 FROM {target} WHERE is_active = 1")
+        return cur.fetchone() is not None
+    finally:
+        conn.close()
+
+
 def snapshot_all(cycle: str, *, overwrite: bool = False, force: bool = False) -> Dict[str, Dict[str, Any]]:
     """Snapshot each system separately; returns {system: result}.
 
-    NON_SAP is always attempted (as before). SAP is attempted only when at least
-    one active company resolves to SAP, so a deployment without SAP companies does
-    not get an empty SAP_<yyyyMM> table.
+    NON_SAP is always attempted (as before). SAP is attempted when at least one active
+    company resolves to SAP, or when the SAP final table still holds active rows (for
+    example every SAP company was closed or switched off: the table keeps their rows, so
+    the month still gets a picture). A deployment that never had SAP data gets no empty
+    SAP_<yyyyMM> table.
     """
     results: Dict[str, Dict[str, Any]] = {}
     for system in ts.SYSTEMS:
-        if system != "NON_SAP" and not has_expected_pairs(cycle, system):
+        if (system != "NON_SAP" and not has_expected_pairs(cycle, system)
+                and not _target_has_active_rows(system)):
             results[system] = {"result": "SNAPSHOT_NOT_APPLICABLE", "system": system,
-                               "exit_code": _EXIT_OK, "note": "ไม่มีบริษัท active ในระบบนี้"}
+                               "exit_code": _EXIT_OK,
+                               "note": "ไม่มีบริษัท active และตารางปลายทางไม่มีแถว active ในระบบนี้"}
             continue
         results[system] = snapshot(cycle, overwrite=overwrite, force=force, system=system)
     return results

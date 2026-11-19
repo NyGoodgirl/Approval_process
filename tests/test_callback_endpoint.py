@@ -151,10 +151,18 @@ def _run(conn, store) -> int:
 
     # 3) stale card: ส่ง v1 แต่ล่าสุดเป็น v2
     c = "cbtest_c3"; _seed_pending(store, c, cv=1); _seed_pending(store, c, cv=2)
-    r = client.post("/approval/callback", json=_payload(c, cv=1, decision="APPROVE"), headers=_AUTH)
+    stale_eid = str(uuid.uuid4())
+    r = client.post("/approval/callback", json=_payload(c, cv=1, decision="APPROVE", event_id=stale_eid),
+                    headers=_AUTH)
     body = r.json()
     _check("stale_card", body["status"] == "REJECTED_STAMP" and body["reason"] == "STALE_CARD",
            f"({body})")
+    # a click that changed nothing is logged IGNORED with the reason, not COMPLETED
+    cur = conn.cursor()
+    cur.execute("SELECT processing_status, error_type FROM [approval].[approval_log] WHERE event_id = ?", stale_eid)
+    log_row = cur.fetchone()
+    _check("ignored_click_logged_as_IGNORED",
+           log_row is not None and tuple(log_row) == ("IGNORED", "STALE_CARD"), f"({log_row})")
 
     # 4) duplicate: ยิง event เดิมซ้ำ 2 ครั้งบนแถวใหม่
     c = "cbtest_c4"; _seed_pending(store, c)

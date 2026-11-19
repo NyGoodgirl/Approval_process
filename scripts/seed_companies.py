@@ -3,7 +3,9 @@
 ต้อง apply sql/migrate_company_name.sql ก่อน. รันซ้ำได้ (MERGE).
 แถวที่ไม่มี Company Code จะถูกข้าม.
 
-ใช้:  python scripts/seed_companies.py [--source HR_POSITION] [--dry-run]
+LEGACY: ใช้ scripts/sp_seed_companies.py (ใส่ลง SharePoint List) แทน สคริปต์นี้ปฏิเสธการเขียน
+เว้นแต่ใส่ --i-know-this-is-legacy
+ใช้:  python scripts/seed_companies.py [--source HR_POSITION] [--dry-run] [--i-know-this-is-legacy]
 env : SEED_OWNER_UPN, SEED_ADMIN_UPN (ไม่ตั้ง = ใช้ค่า default ด้านล่าง)
 """
 from __future__ import annotations
@@ -45,7 +47,15 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--source", default="HR_POSITION")
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--i-know-this-is-legacy", action="store_true",
+                    help="required to write: this seeds routing_rule directly (legacy, HR_POSITION by default)")
     args = ap.parse_args()
+    if not args.dry_run and not args.i_know_this_is_legacy:
+        print("REFUSED: seed_companies.py writes routing_rule directly (default source HR_POSITION, "
+              "which is retired). Companies now go into the SharePoint list: "
+              "scripts/sp_seed_companies.py, then src/sync_routing_from_sharepoint.py.\n"
+              "Run with --i-know-this-is-legacy only on a throw-away database.", file=sys.stderr)
+        return 2
 
     companies = read_companies()
     print(f"อ่านได้ {len(companies)} บริษัท -> source_key={args.source}")

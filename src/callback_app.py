@@ -160,7 +160,8 @@ def approval_callback(
             raise HTTPException(status_code=500, detail="processing failed") from e
         if stamp != "APPLIED":
             # การ์ดไม่อยู่ในสถานะที่กดได้แล้ว ถือว่าจบ ปิด audit กันไม่ให้ประมวลซ้ำ
-            audit_store.complete(event)
+            # บันทึกเป็น IGNORED (ไม่ใช่ COMPLETED) เพื่อไม่ให้ log ดูเหมือนว่าคำตัดสินนี้ถูกใช้
+            audit_store.ignore(event, stamp)
             return {"status": "REJECTED_STAMP", "reason": stamp,
                     "event_id": event.event_id, "request_id": event.request_id,
                     "cycle_id": event.cycle_id, "card_version": event.card_version}

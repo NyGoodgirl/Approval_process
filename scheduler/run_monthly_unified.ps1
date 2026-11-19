@@ -8,11 +8,11 @@
     2) merge แต่ละ source เข้า dbo.non_sap_target (กันปนด้วย source_key) + log + freshness
     3) run_closures (ปิดบริษัทที่ถึงรอบปิด)
     4) snapshot_unified -> NON_SAP_<yyyyMM>  (ทำต่อเฉพาะเมื่อ merge/closure ไม่มี fail)
-  - default cycle = เดือนปัจจุบัน (YYYY-MM)
+  - default cycle = เดือนก่อนหน้า (YYYY-MM) เพราะการ์ดวันที่ 25 มี cycle เป็นเดือนที่ส่ง และงานนี้รันวันที่ 1 ของเดือนถัดไป
   - หา project root จากตำแหน่งไฟล์เอง (ไม่ใช้ cd)
   - log รวม stdout+stderr ลง scheduler/logs, เก็บ exit code จริง (1 = มี merge/closure fail)
 
-.PARAMETER Cycle       override cycle_id (เช่น 2027-01) — เว้นว่าง = เดือนปัจจุบัน
+.PARAMETER Cycle       override cycle_id (เช่น 2027-01) — เว้นว่าง = เดือนก่อนหน้า
 .PARAMETER DryRun      ส่ง --dry-run (ไม่เขียน target / ไม่ mark / ไม่ snapshot) — ทดสอบ
 .PARAMETER NoSnapshot  ข้ามขั้น snapshot
 
@@ -37,8 +37,8 @@ $LogDir      = Join-Path $ScriptDir "logs"
 if (-not (Test-Path $Script)) { Write-Error "ไม่พบสคริปต์: $Script"; exit 1 }
 if (-not (Test-Path $LogDir)) { New-Item -ItemType Directory -Path $LogDir -Force | Out-Null }
 
-# cycle: default = เดือนปัจจุบัน
-if ($Cycle -eq "") { $Cycle = Get-Date -Format "yyyy-MM" }
+# cycle ของการ์ดคือเดือนที่ส่ง (วันที่ 25) งานนี้รันวันที่ 1 ของเดือนถัดไป จึงต้องใช้ "เดือนก่อนหน้า"
+if ($Cycle -eq "") { $Cycle = (Get-Date -Day 1).AddMonths(-1).ToString("yyyy-MM") }
 if ($Cycle -notmatch '^\d{4}-(0[1-9]|1[0-2])$') {
     Write-Error "cycle ต้องเป็นรูปแบบ YYYY-MM เดือน 01-12 (ได้: $Cycle)"
     exit 1

@@ -2,7 +2,8 @@
 
 Keeps one row per event_id so a callback is never processed twice, and records
 the audit trail. claim() inserts a new event or rejects a duplicate, complete()
-marks it done, and fail() records the error and bumps the retry count.
+marks it done, ignore() marks a valid click that changed nothing, and fail()
+records the error and bumps the retry count.
 """
 
 from __future__ import annotations
@@ -151,7 +152,7 @@ class ApprovalAuditStore:
                 or db_responder != event.responded_by):
             raise ValueError("Event ID collision detected (business data differs).")
 
-        if status == "COMPLETED":
+        if status in ("COMPLETED", "IGNORED"):
             return False
         # PROCESSING ที่ค้างนานเกินกำหนด = process เดิมน่าจะตายกลางทาง ให้ retry เข้ามารับช่วงต่อได้
         # ถ้ายังไม่เกินกำหนดแปลว่ายังมีคนทำอยู่ ถือเป็นการกดซ้ำ
@@ -178,6 +179,22 @@ class ApprovalAuditStore:
             "processed_at = DATEADD(HOUR, 7, SYSUTCDATETIME()), error_type = NULL "
             "WHERE event_id = ?",
             _t(event.event_id),
+        )
+        self._conn.commit()
+
+    def ignore(self, event: ApprovalDecision, reason: str) -> None:
+        """Mark an event IGNORED: it was valid but changed nothing (card already decided, expired, or stale).
+
+        The reason (NOT_PENDING / STALE_CARD / EXPIRED) goes into error_type. IGNORED is final, like
+        COMPLETED, so a repeat of the same event is answered as a duplicate.
+        """
+        safe_reason = re.sub(r"[^A-Za-z0-9_.]", "", reason)[:200]
+        cur = self._conn.cursor()
+        cur.execute(
+            f"UPDATE {self._q} SET processing_status = 'IGNORED', "
+            "processed_at = DATEADD(HOUR, 7, SYSUTCDATETIME()), error_type = ? "
+            "WHERE event_id = ?",
+            safe_reason, _t(event.event_id),
         )
         self._conn.commit()
 

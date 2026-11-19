@@ -1,11 +1,16 @@
 # Export ขึ้น SharePoint (ปุ่ม "View records / query") — วิธีตั้งค่า
 
-ตอนส่งการ์ด `send_card` จะ export ข้อมูลจาก snapshot (ชุดเดียวกับที่ผู้อนุมัติเห็น) เป็นไฟล์ Excel
-อัปขึ้น SharePoint แล้วใส่ลิงก์ในปุ่ม **View records / query** บนการ์ด
+ตอนส่งการ์ด `send_card` จะ export ข้อมูลจาก snapshot (ชุดเดียวกับที่ผู้อนุมัติเห็น: แถวของ `card_version` ล่าสุดใน
+`approval.approval_snapshot_<non_sap|sap>`) เป็นไฟล์ Excel อัปขึ้น SharePoint แล้วใส่ลิงก์ในปุ่ม **View records / query** บนการ์ด
+ลำดับใน `send_card`: clone snapshot → export → ส่งการ์ด (export อ่านจาก snapshot ที่เพิ่ง clone ไม่ใช่ `hr` สด)
 
 ```
 {SP_SITE_URL}/{SP_DOC_LIBRARY}/{SP_ROOT_FOLDER}/{cycle}/{source_key}_{routing_value}_{cycle}.xlsx
+ตัวอย่าง: .../Approval_Exports/2026-11/NON_SAP_UPPC_6590_2026-11.xlsx
 ```
+
+ชื่อโฟลเดอร์/ไฟล์แต่ละส่วนต้องเป็น `A-Za-z0-9._-` (ขึ้นต้นด้วยตัวอักษร/ตัวเลข ยาว ≤ 64) ไม่งั้น export ล้ม (การ์ดยังส่ง). ไฟล์มี sheet เดียว `records`
+(หัวตารางตัวหนา + freeze แถวแรก) เรียงตาม `business_key` คอลัมน์แรกคือ `company_code` ตามด้วยคอลัมน์ข้อมูลที่ไม่ถูกซ่อน
 
 ## พฤติกรรม
 
@@ -17,8 +22,12 @@
 | `--no-export-view` หรือ `SP_EXPORT_ENABLED=0` | ไม่ export (ไม่มีปุ่ม View) |
 | `--export-view` | บังคับ export แม้เป็น dry-run |
 
-ใช้กับทุกเส้นทางที่ส่งการ์ด: ส่งครั้งแรก, resend (`expire_and_resend`), escalate, manual resend
-ไฟล์ของ (cycle, company) เดียวกันถูกเขียนทับด้วยข้อมูลล่าสุดของ card_version ล่าสุดเสมอ
+ใช้กับทุกเส้นทางที่ส่งการ์ด (ผ่าน `send_card` ทั้งหมด): ส่งครั้งแรก (`send_monthly`), resend (`expire_and_resend`), `resubmit_card`, manual resend (escalate เลิกใช้ เหลือใช้มือเท่านั้น)
+ไฟล์ของ (source, cycle, company) เดียวกันถูกเขียนทับด้วยข้อมูลของ snapshot `card_version` ล่าสุดเสมอ (ชื่อไฟล์ไม่มี version)
+`--dry-run` ของ `expire_and_resend` / `resubmit_card` เป็นแผนล้วน ไม่เรียก `send_card` จึงไม่ export. `--no-send` เรียก `send_card(dry_run=True)` (clone snapshot + บันทึกการ์ดจริง) จึง **ไม่ export เช่นกัน**
+(ไฟล์เดิมของรอบนั้นยังอยู่ ไม่ถูกเขียนทับ). `run/_manual_resend.py --dry-run` ก็ไม่ export. ถ้า `send_card` ไม่มีผู้รับคนใดส่งสำเร็จ ไฟล์ที่ export ไปแล้วยังค้างอยู่
+
+`export_cycle` ไม่เช็กว่ามี snapshot: ถ้าเรียกเดี่ยวโดยที่ cycle นั้นยังไม่มี snapshot จะได้ไฟล์ที่มีแต่หัวตารางและอัปขึ้นไป
 
 ## auth มี 3 แบบ (โค้ดเลือกให้อัตโนมัติ)
 
@@ -123,11 +132,14 @@
 | `SP_CLIENT_ID` + `SP_CLIENT_SECRET` | วิธี A | Graph app-only |
 | `SP_CLIENT_ID` + `SP_CERT_PATH` + `SP_CERT_THUMBPRINT` | วิธี B | REST app-only (certificate) |
 | `SP_EXPORT_ENABLED` | ไม่ (default `1`) | `0` = ปิด export ทั้งระบบ |
+| `EXPORT_HIDE_COLUMNS` | ไม่ | ดูหัวข้อ "คอลัมน์ที่ไม่ส่งออก" (ไม่ตั้ง = ใช้รายการเริ่มต้น; `-` = ไม่ซ่อน) |
+
+Graph app ตัวเดียวกันนี้ใช้อ่าน/เขียน SharePoint List `Approver Config` ของ sync ด้วย (สิทธิ์เพิ่มเติม ดู `docs/sharepoint_config_list_setup.md`)
 
 ## ตรวจสิทธิ์เขียนของ Service Principal
 
-`sandbox/test_write.py` รันทดสอบ read/write บน site จริง (สร้างไฟล์/โฟลเดอร์/list แล้วลบทิ้ง)
-พร้อมพิมพ์ roles ใน access token — ใช้ยืนยันว่า app มีสิทธิ์พอก่อนใช้งานจริง
+`sandbox/test_write.py` รันทดสอบ read/write บน site จริงด้วย Graph (client secret) — สร้างโฟลเดอร์/ไฟล์ทดสอบใน document library และ list ชั่วคราว แล้วลบทิ้ง
+พร้อมพิมพ์ roles ใน access token — ใช้ยืนยันว่า app มีสิทธิ์พอก่อนใช้งานจริง (เขียนลง site จริง จึงรันเมื่อไม่มีใครใช้ library นั้น)
 
 ```bash
 python sandbox/test_write.py          # ลบข้อมูลทดสอบหลังรัน
@@ -137,11 +149,13 @@ python sandbox/test_write.py --keep   # เก็บข้อมูลทดส�
 ## ทดสอบ export จริง
 
 ```bash
-# 1) export อย่างเดียว (ดูว่าอัปได้ + ได้ URL + backend ที่ใช้)
-python src/sharepoint_export.py --source-key HR_POSITION --routing-value 1000 --cycle 2026-11
+# 1) export อย่างเดียว (ดูว่าอัปได้ + ได้ URL + backend ที่ใช้) — ต้องมี snapshot ของ cycle นั้นอยู่แล้ว
+#    (ตัวอย่างนี้ใช้ snapshot ที่มีอยู่ของ NON_SAP_UPPC/6590 รอบ 2026-11)
+python src/sharepoint_export.py --source-key NON_SAP_UPPC --routing-value 6590 --cycle 2026-11
 
-# 2) ส่งการ์ดจริง แล้วเปิดปุ่ม View ใน Teams เช็กว่าได้ไฟล์ชุดเดียวกับยอดบนการ์ด
-python src/send_card.py --source-key HR_POSITION --routing-value 1000 --cycle 2026-11
+# 2) ส่งการ์ดจริง (ถึง owner/admin ตัวจริงของบริษัทนั้น; ต้องมี rule active และยังไม่มีการ์ดของรอบนั้น)
+#    แล้วเปิดปุ่ม View เช็กว่าได้ไฟล์ชุดเดียวกับยอดบนการ์ด
+python src/send_card.py --source-key NON_SAP_UPPC --routing-value 6590 --cycle <รอบที่ยังไม่มีการ์ดของบริษัทนี้>
 
 # 3) เช็กกรณีล้ม: ใส่ SP_SITE_URL ผิดชั่วคราว → ต้องเห็น [WARN] และการ์ดไปโดยไม่มีปุ่ม View
 ```
@@ -149,9 +163,9 @@ python src/send_card.py --source-key HR_POSITION --routing-value 1000 --cycle 20
 ## คอลัมน์ที่ไม่ส่งออกในไฟล์ปุ่ม View (source แบบ WIDE)
 
 ไฟล์ Excel ของ source แบบ WIDE (ตารางที่ mirror จาก `hr` ทุกคอลัมน์) ส่งออก `company_code` และคอลัมน์ข้อมูลทั้งหมด
-**ยกเว้น** คอลัมน์ที่ซ่อนเป็นค่าเริ่มต้น: เลขบัตรประชาชน, เลขภาษี, เลขประกันสังคม, passport,
+**ยกเว้น** คอลัมน์ที่ซ่อนเป็นค่าเริ่มต้น: เลขบัตรประชาชน, เลขภาษี (รวมของคู่สมรส), เลขประกันสังคม, passport (เลข/วันหมดอายุ),
 บัญชีธนาคาร (ชื่อธนาคาร/สาขา/เลขบัญชี) และตัวเลขเงินเดือน/การปรับเงินเดือน
-(รายชื่อเต็มอยู่ที่ `_DEFAULT_HIDDEN` ใน `src/sharepoint_export.py`)
+(รายชื่อเต็ม 17 คอลัมน์อยู่ที่ `_DEFAULT_HIDDEN` ใน `src/sharepoint_export.py`; เทียบชื่อแบบไม่สนตัวพิมพ์; ชื่อที่ไม่มีในตารางของระบบนั้นถูกมองข้าม)
 
 คอลัมน์ที่ซ่อนยังถูกเก็บและ merge ตามปกติ ซ่อนเฉพาะไฟล์ที่ขึ้น SharePoint
 
@@ -167,4 +181,8 @@ EXPORT_HIDE_COLUMNS=-                                       # ไม่ซ่อ
 
 ค่าข้อความที่ขึ้นต้นด้วย `=` ถูกบังคับเป็นข้อความธรรมดา ไม่ให้ Excel ตีความเป็นสูตร
 
-ทดสอบ (ในหน่วยความจำ ไม่อัปโหลด): `py sandbox/_verify_excel_export.py`
+ทดสอบ (ในหน่วยความจำ ไม่อัปโหลด ไม่เขียน DB): `py sandbox/_verify_excel_export.py` — 19 checks; อ่าน snapshot ของ `NON_SAP_UPPC` / `6590` / รอบ `2026-11`
+(ต้องมีอยู่แล้วและมี 111 แถว — โค้ดทดสอบ hard-code ตัวเลขนี้) กับรายชื่อคอลัมน์ของตาราง snapshot ทั้งสองระบบ
+
+source แบบ CANONICAL (legacy, ใช้โดยเทสต์เดิมเท่านั้น) export 6 คอลัมน์ `business_key, record_name, record_status, effective_date, attributes_json, source_as_of` จาก `approval.approval_snapshot`
+และไม่ใช้ `EXPORT_HIDE_COLUMNS`
