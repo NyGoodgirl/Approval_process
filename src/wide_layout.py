@@ -38,14 +38,14 @@ def snapshot_table(system: str) -> str:
     try:
         return TABLES[(system or "").upper()][0]
     except KeyError:
-        raise SystemExit(f"source_system ไม่รู้จัก: {system!r} (ต้องเป็น NON_SAP หรือ SAP)")
+        raise SystemExit(f"source_system ไม่รู้จัก: {system!r} (ต้องเป็น NON_SAP หรือ SAP)") from None
 
 
 def target_table(system: str) -> str:
     try:
         return TABLES[(system or "").upper()][1]
     except KeyError:
-        raise SystemExit(f"source_system ไม่รู้จัก: {system!r} (ต้องเป็น NON_SAP หรือ SAP)")
+        raise SystemExit(f"source_system ไม่รู้จัก: {system!r} (ต้องเป็น NON_SAP หรือ SAP)") from None
 
 
 def get_source_cfg(cur, source_key: str) -> Optional[Dict[str, Any]]:

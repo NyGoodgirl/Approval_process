@@ -16,12 +16,12 @@ history isn't kept yet in the POC; only the latest updated_at is tracked.
 
 Run:
   py src/manage_approver.py show
-  py src/manage_approver.py show --source-key HR_POSITION
-  py src/manage_approver.py change-approver --source-key HR_POSITION --routing-value 1000 \
+  py src/manage_approver.py show --source-key SAP_0740
+  py src/manage_approver.py change-approver --source-key SAP_0740 --routing-value 0740 \
      --approver-upn new.person@contoso.com [--object-id <guid>] [--changed-by me@x]
-  py src/manage_approver.py add --source-key HR_POSITION --routing-value 2000 \
-     --approver-upn boss@contoso.com --target-table dbo.hr_position_target [--object-id <guid>]
-  py src/manage_approver.py set-inactive --source-key HR_POSITION --routing-value 2000
+  py src/manage_approver.py add --source-key SAP_0740 --routing-value 0750 \
+     --approver-upn boss@contoso.com --target-table dbo.sap_target [--object-id <guid>]
+  py src/manage_approver.py set-inactive --source-key SAP_0740 --routing-value 0750
 """
 
 from __future__ import annotations

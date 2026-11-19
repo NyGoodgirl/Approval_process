@@ -317,9 +317,8 @@ class ApprovalStatusStore:
         if current["status"] != STATUS_PENDING:
             return "NOT_PENDING"
         responded_dt = _to_db_dt(responded_at)
-        if current.get("expires_at") is not None:
-            if _parse_dt(responded_at) >= _parse_dt(current["expires_at"]):
-                return "EXPIRED"
+        if current.get("expires_at") is not None and _parse_dt(responded_at) >= _parse_dt(current["expires_at"]):
+            return "EXPIRED"
 
         new_status = STATUS_APPROVED if decision == "APPROVE" else STATUS_REJECTED
         cur = self._conn.cursor()

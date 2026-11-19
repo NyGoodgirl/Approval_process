@@ -17,7 +17,7 @@ Exit code: 0 all sent/skipped, 1 at least one company failed, 2 fatal error.
 Run:
   py src/send_monthly.py --dry-run                 # plan only, no card is sent
   py src/send_monthly.py                           # cycle = current month (Thai time)
-  py src/send_monthly.py --cycle 2026-11 --source-key HR_POSITION
+  py src/send_monthly.py --cycle 2026-11 --source-key SAP_0740
 """
 
 from __future__ import annotations

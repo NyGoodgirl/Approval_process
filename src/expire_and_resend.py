@@ -188,7 +188,7 @@ def expire_and_resend(
                 errors.append({**key, "error": str(exc)})
                 print(f"ERROR resend {cycle_id}/{request_id}: {exc}", file=sys.stderr)
 
-        summary = {
+        return {
             "checked": len(pending),
             "expired": len(expired),
             "resent": len(resent),
@@ -205,7 +205,6 @@ def expire_and_resend(
             "lapsed_detail": lapsed,
             "error_detail": errors,
         }
-        return summary
     finally:
         conn.close()
 

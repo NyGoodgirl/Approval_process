@@ -4,7 +4,7 @@ On the 1st of the month this finds all APPROVED cards in the cycle and merges
 each company into the final table for its source system (dbo.non_sap_target or
 dbo.sap_target, kept apart by source_key), then snapshots each as NON_SAP_<yyyyMM> /
 SAP_<yyyyMM>. Unlike scan_load.py, every source goes
-through one engine, unified_load.merge_one, reading from src.v_<source_key>.
+through one engine, unified_load.merge_one, reading from the approval snapshot taken at send time.
 
 For each cycle it picks the latest card per (source_key, company), marking the
 rest SUPERSEDED, merges each, marks load_status by the result, runs closures,
@@ -192,7 +192,9 @@ def main() -> int:
     ap = argparse.ArgumentParser(
         description="Scan วันที่ 1 (unified): APPROVED → merge เข้า non_sap_target / sap_target ตามระบบของบริษัท → snapshot")
     ap.add_argument("--cycle", required=True, help="cycle_id เช่น 2027-01")
-    ap.add_argument("--cutoff", default=None, help="ISO-8601 พร้อม offset เช่น 2027-01-01T00:00:00+07:00 หรือ ...Z (ว่าง = ตอนนี้ เวลาไทย)")
+    ap.add_argument("--cutoff", default=None,
+                    help="ISO-8601 พร้อม offset เช่น 2027-01-01T00:00:00+07:00 หรือ ...Z "
+                         "(ว่าง = ตอนนี้ เวลาไทย)")
     ap.add_argument("--dry-run", action="store_true", help="ไม่เขียน target / ไม่ mark / ไม่ snapshot")
     ap.add_argument("--no-snapshot", action="store_true", help="ข้ามขั้น snapshot")
     a = ap.parse_args()

@@ -41,10 +41,8 @@ _SNAP_HEADER = f"[{_SCHEMA}].[approval_snapshot_header]"
 # ต้องเป็น schema เดียวกับที่ snapshot_unified.py เขียน
 _SNAP_SCHEMA = os.environ.get("SNAPSHOT_SCHEMA", "dbo")
 _COLL = "COLLATE Latin1_General_100_CS_AS"
-_CS = "Latin1_General_100_CS_AS"
 
 _CYCLE_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
-_VIEW_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\.[A-Za-z_][A-Za-z0-9_]*$")
 # source_key / company_code validation สำหรับฝังเป็น literal ใน snapshot relation.
 # NOTE: single quote (') อนุญาตได้ — ชื่อบริษัทจริงมี quote ได้ (เช่น O'Brien) และ
 # _lit() ทำ quote-doubling ซึ่งเป็น escape มาตรฐานของ SQL Server (ปลอดภัยสำหรับ
@@ -59,16 +57,6 @@ def _snap_key_ok(v: str) -> bool:
         return False
     return _SNAP_KEY_BAD.search(v) is None
 
-
-_CANONICAL = ("company_code", "business_key", "record_name", "record_status",
-              "effective_date", "attributes_json", "source_as_of")
-# ชนิดปลายทาง: (base_type, max_len) — max_len=None คือไม่เช็กความยาว
-_CONTRACT_TYPES = {
-    "company_code": ("nvarchar", 64), "business_key": ("nvarchar", 128),
-    "record_name": ("nvarchar", 256), "record_status": ("nvarchar", 64),
-    "effective_date": ("date", None), "attributes_json": ("nvarchar", None),
-    "source_as_of": ("datetime2", None),
-}
 
 _DELETE_PCT = float(os.environ.get("SCAN_DELETE_PCT", "0.20"))
 _DELETE_MIN = int(os.environ.get("SCAN_DELETE_MIN", "10"))
@@ -119,48 +107,6 @@ def _resolve_system(cur, source_key: str, company: str) -> str:
         source_key, company)
     row = cur.fetchone()
     return ts.normalize(row[0] if row else None)
-
-
-# ---- contract check --------------------------------------------------------
-
-def _check_contract(cur, src_view: str) -> Tuple[bool, str, List[str]]:
-    """Check the view has all canonical columns with compatible types.
-
-    Returns (ok, reason, warnings).
-    """
-    if not _VIEW_RE.fullmatch(src_view or ""):
-        return False, "src_view ไม่ปลอดภัย/ไม่ตั้งค่า", []
-    try:
-        cur.execute(
-            "SELECT name, system_type_name FROM "
-            "sys.dm_exec_describe_first_result_set(?, NULL, 0)",
-            f"SELECT * FROM {src_view}")
-        cols = {row[0]: row[1] for row in cur.fetchall()}
-    except Exception as e:
-        return False, f"describe ล้ม: {type(e).__name__}", []
-    if not cols:
-        return False, "describe ไม่คืนคอลัมน์ (view เพี้ยน)", []
-
-    warnings: List[str] = []
-    for c in _CANONICAL:
-        if c not in cols:
-            return False, f"ขาดคอลัมน์ canonical: {c}", []
-        base, maxlen = _CONTRACT_TYPES[c]
-        decl = (cols[c] or "").lower()
-        if not decl.startswith(base):
-            return False, f"{c} ชนิดไม่ตรง: {decl} (ต้องเป็น {base})", []
-        if maxlen is not None and base == "nvarchar":
-            m = re.search(r"nvarchar\((\d+|max)\)", decl)
-            if m and m.group(1) != "max":
-                if int(m.group(1)) > maxlen:
-                    return False, f"{c} ยาวเกิน: {decl} > nvarchar({maxlen})", []
-            elif m and m.group(1) == "max" and maxlen is not None:
-                # nvarchar(max) ลงคอลัมน์จำกัดความยาว เสี่ยงโดน truncate
-                return False, f"{c} เป็น nvarchar(max) แต่ปลายทาง nvarchar({maxlen})", []
-    extra = [c for c in cols if c not in _CANONICAL]
-    if extra:
-        warnings.append("คอลัมน์เกิน (ควรยกเข้า attributes_json): " + ",".join(extra))
-    return True, "OK", warnings
 
 
 # ---- cycle helpers ---------------------------------------------------------
@@ -650,7 +596,8 @@ def run_closures(cycle: str, *, system: Optional[str] = None) -> List[Dict[str, 
     """Close every (source, company) due for closure that isn't already CLOSED."""
     if not _CYCLE_RE.fullmatch(cycle):
         raise SystemExit("cycle ต้องเป็น YYYY-MM (01-12)")
-    conn = connect(); conn.autocommit = True
+    conn = connect()
+    conn.autocommit = True
     cur = conn.cursor()
     pairs = _pairs(cur,
                    "AND r.closed_from_cycle IS NOT NULL AND r.closed_from_cycle <= ? "
@@ -670,7 +617,8 @@ def merge_all(cycle: str, *, dry_run: bool = False,
     """
     if not _CYCLE_RE.fullmatch(cycle):
         raise SystemExit("cycle ต้องเป็น YYYY-MM (01-12)")
-    conn = connect(); conn.autocommit = True
+    conn = connect()
+    conn.autocommit = True
     cur = conn.cursor()
     pairs = _pairs(cur, "AND (s.last_result IS NULL OR s.last_result <> 'CLOSED')", (), system)
     conn.close()

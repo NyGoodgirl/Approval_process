@@ -44,10 +44,6 @@ _COL = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _DELETE_PCT = float(os.environ.get("SCAN_DELETE_PCT", "0.20"))
 _DELETE_MIN = int(os.environ.get("SCAN_DELETE_MIN", "10"))
 
-# คอลัมน์ข้อมูล (ไม่ใช่ key) ที่เข้า row_hash
-_DATA_COLS = ("employee_name", "employee_status", "effective_date")
-
-
 def _q(name: str) -> str:
     if not _IDENT.fullmatch(name):
         raise ValueError(f"unsafe identifier: {name!r}")
@@ -355,7 +351,9 @@ def main() -> int:
     import json
     ap = argparse.ArgumentParser(description="Scan วันที่ 1 โหลด APPROVED เข้า target")
     ap.add_argument("--cycle", required=True, help="cycle_id เช่น 2027-01")
-    ap.add_argument("--cutoff", default=None, help="ISO-8601 พร้อม offset เช่น 2027-01-01T00:00:00+07:00 หรือ ...Z (ว่าง = ตอนนี้ เวลาไทย)")
+    ap.add_argument("--cutoff", default=None,
+                    help="ISO-8601 พร้อม offset เช่น 2027-01-01T00:00:00+07:00 หรือ ...Z "
+                         "(ว่าง = ตอนนี้ เวลาไทย)")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
     cutoff = None

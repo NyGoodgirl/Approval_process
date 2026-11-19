@@ -171,7 +171,7 @@ def validate_items(
         source = _norm(it.get("source"))
         company = _norm(it.get("company"))
 
-        def reject(reason: str) -> None:
+        def reject(reason: str, item_id=item_id, source=source, company=company) -> None:
             bad.append(Rejected(item_id, source, company, reason))
 
         if not company:
@@ -596,7 +596,7 @@ class Graph:
         except self._requests.HTTPError as exc:
             if exc.response is not None and exc.response.status_code in (401, 403):
                 raise RuntimeError("Entra app ไม่มีสิทธิ์ User.Read.All (ต้องให้ admin "
-                                   "grant consent) — ค้นหา object id ของ owner/admin ไม่ได้")
+                                   "grant consent) — ค้นหา object id ของ owner/admin ไม่ได้") from exc
             raise
         for u in data.get("value", []):
             if u.get("accountEnabled", True):

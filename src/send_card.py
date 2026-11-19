@@ -173,7 +173,7 @@ def send_card(
                 raise SystemExit("ยังไม่ตั้ง POWER_AUTOMATE_FLOW_URL ใน .env (หรือใช้ --dry-run)")
             client = PowerAutomateApprovalClient(flow_url=flow_url)
             errors = []
-            for r, r_event_id, r_payload in sends:
+            for r, _, r_payload in sends:
                 try:
                     http_status = client.send(r_payload)
                     sent_to.append(r["upn"])
@@ -225,7 +225,7 @@ def send_card(
                     file=sys.stderr,
                 )
             raise
-        result = {
+        return {
             "status": "SUBMITTED", "dry_run": dry_run, "http_status": http_status,
             "event_id": event_id, "cycle_id": cycle_id, "request_id": request_id,
             "card_version": card_version, "approver_upn": ctx["approver_upn"],
@@ -235,7 +235,6 @@ def send_card(
             "expires_at": expires_at, "record_count": effective_record_count,
             "summary_metrics": metrics,
         }
-        return result
     finally:
         conn.close()
 

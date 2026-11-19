@@ -214,7 +214,8 @@ def snapshot(cycle: str, *, overwrite: bool = False, force: bool = False,
     full_tmp = f"[{_SNAP_SCHEMA}].[{tmp}]"
     lock_name = f"{ts.SYSTEMS[system]['snapshot_prefix']}_SNAPSHOT_{_yyyymm(cycle)}"
 
-    conn = connect(); conn.autocommit = True
+    conn = connect()
+    conn.autocommit = True
     cur = conn.cursor()
     got_lock = False
     # WIDE system: copy the wide target; its column list comes from the table itself
@@ -236,7 +237,8 @@ def snapshot(cycle: str, *, overwrite: bool = False, force: bool = False,
             lc = conn.cursor()
             lc.execute("SET NOCOUNT ON; DECLARE @rc int; EXEC @rc = sp_getapplock @Resource=?, "
                        "@LockMode='Exclusive', @LockOwner='Session', @LockTimeout=5000; SELECT @rc", lock_name)
-            row = lc.fetchone(); rc = int(row[0]) if row else -999
+            row = lc.fetchone()
+            rc = int(row[0]) if row else -999
             lc.close()
             if rc < 0:
                 print(f"[SNAPSHOT] applock ไม่ได้ (rc={rc})", file=sys.stderr)
@@ -309,7 +311,8 @@ def snapshot(cycle: str, *, overwrite: bool = False, force: bool = False,
             row_count = cur.rowcount if cur.rowcount and cur.rowcount >= 0 else 0
             conn.commit()
         except Exception:
-            conn.rollback(); conn.autocommit = True
+            conn.rollback()
+            conn.autocommit = True
             cur.execute(f"IF OBJECT_ID(?) IS NOT NULL DROP TABLE {full_tmp}", full_tmp)
             raise
         conn.autocommit = True
@@ -338,7 +341,8 @@ def snapshot(cycle: str, *, overwrite: bool = False, force: bool = False,
                        blocking=(g["blocking"] if not g["ok"] else None))
             conn.commit()
         except Exception:
-            conn.rollback(); conn.autocommit = True
+            conn.rollback()
+            conn.autocommit = True
             raise
         conn.autocommit = True
 

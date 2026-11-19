@@ -106,7 +106,7 @@ def approval_callback(
     try:
         event.validate()
     except ValueError as e:
-        raise HTTPException(status_code=400, detail=f"invalid payload: {type(e).__name__}")
+        raise HTTPException(status_code=400, detail=f"invalid payload: {type(e).__name__}") from e
 
     conn = connect()
     try:
@@ -136,7 +136,7 @@ def approval_callback(
         try:
             claimed = audit_store.claim(event)
         except ValueError as e:
-            raise HTTPException(status_code=400, detail=f"event conflict: {e}")
+            raise HTTPException(status_code=400, detail=f"event conflict: {e}") from e
         if not claimed:
             return {"status": "DUPLICATE_IGNORED",
                     "event_id": event.event_id, "request_id": event.request_id}
@@ -157,7 +157,7 @@ def approval_callback(
                 audit_store.fail(event, type(e).__name__)
             except Exception:  # noqa: BLE001
                 pass
-            raise HTTPException(status_code=500, detail="processing failed")
+            raise HTTPException(status_code=500, detail="processing failed") from e
         if stamp != "APPLIED":
             # การ์ดไม่อยู่ในสถานะที่กดได้แล้ว ถือว่าจบ ปิด audit กันไม่ให้ประมวลซ้ำ
             audit_store.complete(event)
@@ -169,7 +169,7 @@ def approval_callback(
             audit_store.complete(event)
         except Exception as e:  # noqa: BLE001
             audit_store.fail(event, type(e).__name__)
-            raise HTTPException(status_code=500, detail="processing failed")
+            raise HTTPException(status_code=500, detail="processing failed") from e
 
         return {"status": "COMPLETED", "decision": event.decision,
                 "event_id": event.event_id, "request_id": event.request_id,
