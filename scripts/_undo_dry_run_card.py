@@ -1,4 +1,4 @@
-"""Remove the PENDING row + snapshot that a `send_card --dry-run` left for one (source, company, cycle).
+"""Remove the PENDING row + snapshot that a `send_card --no-send` (formerly --dry-run) left for one (source, company, cycle).
 
 Only touches a card that was never sent (notified row exists but no approval_log event and status PENDING).
   py scripts/_undo_dry_run_card.py SAP_0740 0740 2026-12 [--yes]

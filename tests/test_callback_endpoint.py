@@ -99,7 +99,12 @@ def _restore_routing(conn, prev):
 
 def _seed_pending(store, cycle, req="R1", cv=1, expires_in_h=24):
     now = now_ict()
+    # จัดสถานการณ์: ตั้งแถวเป็น PENDING vN แม้มีแถวอยู่แล้ว (resend / reset หลังอนุมัติ) จึงบอกสถานะเดิมให้
+    # register_send ชัดๆ (ไม่บอก = ส่งครั้งแรก ซึ่งจะถูกปฏิเสธเมื่อมีการ์ดอยู่แล้ว)
+    cur_row = store.get(cycle, req)
     store.register_send(
+        expected_card_version=int(cur_row["card_version"]) if cur_row else None,
+        expected_status=cur_row["status"] if cur_row else None,
         cycle_id=cycle, request_id=req, source_system="NON_SAP", event_id=f"e-{cv}",
         card_version=cv, notified_at=_iso(now),
         expires_at=_iso(now + timedelta(hours=expires_in_h)),

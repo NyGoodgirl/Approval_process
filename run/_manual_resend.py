@@ -14,8 +14,9 @@ Safe by construction:
     card_version+1, exactly like any other resend.
 
 Run:
-  py run/_manual_resend.py --cycle 2026-11 --request HR_POSITION:1000 [--dry-run]
-  py run/_manual_resend.py --cycle 2026-11 --request HR_POSITION:1000 --expiry-hours 24
+  py run/_manual_resend.py --cycle 2026-11 --request SAP_0250:0250 --dry-run    # plan only
+  py run/_manual_resend.py --cycle 2026-11 --request SAP_0250:0250 [--expiry-hours 24]
+  py run/_manual_resend.py ... --no-send    # testing: bump + register, no Power Automate call
 """
 from __future__ import annotations
 
@@ -43,10 +44,14 @@ def main() -> int:
     ap.add_argument("--request", required=True, help="request_id เช่น HR_POSITION:1000")
     ap.add_argument("--expiry-hours", type=int, default=24,
                     help="อายุการ์ดใบใหม่ (ชม.) default 24")
-    ap.add_argument("--dry-run", action="store_true",
-                    help="ไม่ยิง Power Automate (bump + register_send เท่านั้น)")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--dry-run", action="store_true",
+                      help="ดูแผนเท่านั้น ไม่เขียน DB ไม่ส่งอะไร")
+    mode.add_argument("--no-send", action="store_true",
+                      help="ทดสอบ: bump + บันทึกการ์ดใหม่จริง แต่ไม่ยิง Power Automate")
     args = ap.parse_args()
-    dry = args.dry_run or os.environ.get("DRY_RUN", "").strip() == "1"
+    plan = args.dry_run or os.environ.get("DRY_RUN", "").strip() == "1"
+    dry = args.no_send
 
     conn = connect()
     try:
@@ -57,6 +62,11 @@ def main() -> int:
             return 1
         cv = int(row["card_version"])
         print(f"target: {args.cycle}/{args.request} status={row['status']} cv={cv}")
+        if plan:
+            ok = row["status"] == "PENDING"
+            print(f"[DRY-RUN] {'จะ bump เป็น cv=' + str(cv + 1) + ' แล้วส่งการ์ดใบใหม่ถึง owner + admin' if ok else 'จะถูกปฏิเสธ: การ์ดไม่ได้ PENDING (ใช้ resubmit_card.py กับ REJECTED/EXPIRED)'}"
+                  " — ไม่ได้เขียน DB และไม่ได้ส่งการ์ด")
+            return 0 if ok else 2
 
         # 1) bump แบบ atomic — ได้เฉพาะถ้ายัง PENDING + version ตรง
         res = store.bump_for_manual_resend(
@@ -78,6 +88,9 @@ def main() -> int:
         record_count=int(row.get("record_count") or 0),
         expiry_hours=args.expiry_hours, dry_run=dry,
         card_version=next_cv,
+        # bump เพิ่งตั้งแถวเป็น PENDING next_cv; เขียนทับเฉพาะถ้ายังอยู่สถานะนั้น
+        # (ถ้ามีคนกดแทรกระหว่าง bump กับ send จะได้ RaceLostError ไม่ทับผลการกด)
+        expected_card_version=next_cv, expected_status="PENDING",
     )
     print(f"SENT v{sent.get('card_version')} -> {sent.get('recipient_upn')} "
           f"(http {sent.get('http_status')})")

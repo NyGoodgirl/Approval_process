@@ -83,7 +83,7 @@ def _list_loadable(conn, cycle_id: str, cutoff: datetime) -> List[Dict[str, Any]
     superseded: List[Dict[str, Any]] = []
     for r in rows:
         # ข้ามอันที่จบแล้ว ทั้ง LOADED และ SUPERSEDED
-        if r.get("load_status") in ("LOADED", "SUPERSEDED"):
+        if r.get("load_status") in ("LOADED", "SUPERSEDED", "SKIPPED_OLDER_CYCLE"):
             continue
         if r.get("source_key") is None or r.get("routing_value") is None:
             continue  # ไม่มี source/company route ไม่ได้
@@ -150,6 +150,10 @@ def scan_unified(cycle: str, *, cutoff: Optional[datetime] = None,
             load_status = "LOADED"
         elif result == "SKIPPED_EMPTY_SOURCE":
             load_status = "SKIPPED_EMPTY_SOURCE"
+        elif result == "REJECTED_OLDER_CYCLE":
+            # สถานะสุดท้าย ไม่ใช่ความล้มเหลว: โหลดรอบที่ใหม่กว่าไปแล้ว target มีข้อมูลใหม่กว่า
+            # ถ้านับเป็น FAILED การ์ดนี้จะถูกหยิบมาลองใหม่ทุกครั้ง และ snapshot ของรอบนี้ไม่ถูกสร้าง
+            load_status = "SKIPPED_OLDER_CYCLE"
         else:
             # ผลอื่น ๆ นับเป็น FAILED
             any_fail = True

@@ -45,7 +45,7 @@ header ถูกลบเมื่อ `captured_at < cutoff` **และ** ม�
 - `status IN ('REJECTED','EXPIRED')` หรือ
 - `status = 'APPROVED'` และ `load_status = 'LOADED'`
 
-ดังนั้น **ไม่ถูกลบ**: การ์ด `PENDING`, `APPROVED` ที่ `load_status` ไม่ใช่ `LOADED` (ยังไม่โหลด, `FAILED`, `SKIPPED_EMPTY_SOURCE`, `SUPERSEDED`), และ header ที่ไม่มีแถว `approval_status` ตรงกัน
+ดังนั้น **ไม่ถูกลบ**: การ์ด `PENDING`, `APPROVED` ที่ `load_status` ไม่ใช่ `LOADED` (ยังไม่โหลด, `FAILED`, `SKIPPED_EMPTY_SOURCE`, `SUPERSEDED`, `SKIPPED_OLDER_CYCLE`), และ header ที่ไม่มีแถว `approval_status` ตรงกัน
 
 ลำดับลบต่อก้อน (header ละ batch, commit ต่อก้อน): เลือก `TOP (batch)` header id → ลบแถวใน `approval_snapshot` (7 คอลัมน์) → ลบแถวใน `approval_snapshot_non_sap` / `approval_snapshot_sap`
 (เฉพาะตารางที่มีจริง) → ลบ header (ตาม FK)

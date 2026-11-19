@@ -156,6 +156,7 @@ py scripts/apply_schema.py              # สร้างตารางใน s
 | 5 | `sql/wide_non_sap.sql`, `sql/wide_sap.sql` | ตาราง WIDE (ไม่ต้องมี `hr` ตอนติดตั้ง) |
 | 6 | `sql/migrate_approval_log_ignored.sql` | เพิ่มค่า `IGNORED` ให้ `approval_log` (DB ที่สร้างก่อนหน้านี้ต้องรัน) |
 | 7 | `sql/migrate_freshness_all_systems.sql` | `ops.v_source_freshness` ครอบคลุม SAP (DB ที่สร้างก่อนหน้านี้ต้องรัน) |
+| 8 | `sql/migrate_status_sent_to_older_cycle.sql` | `approval_status.sent_to` + `load_status` `SKIPPED_OLDER_CYCLE` (DB ที่สร้างก่อนหน้านี้ต้องรัน) |
 
 legacy (เฉพาะถ้าจะรันเทสต์ CANONICAL เดิม): `sql/non_sap_target.sql`, `sql/sap_target.sql`, `sql/ods_sources.sql`, `sql/seed_source_hr.sql`, `sql/target_hr_position.sql`
 ตารางใน `hr` ที่ทีม data โหลด + view `v_*` ต้องมีก่อนลงทะเบียน source

@@ -184,9 +184,14 @@ def expire_and_resend(
                 skipped_race.append({**key, "reason": "card_resent_by_other_before_resend"})
                 print(f"SKIP (raced): {cycle_id}/{request_id} v{card_version}")
             # ใบเดียวพังต้องไม่ทำให้ทั้ง batch ตาย — บันทึก error แล้วไปใบถัดไป
-            except (Exception, SystemExit) as exc:  # resend ล้ม แถวค้างที่ EXPIRED ต้องไปตามแก้เอง
-                errors.append({**key, "error": str(exc)})
+            except (Exception, SystemExit) as exc:
+                # resend ล้มหลัง mark_expired: การ์ดค้าง EXPIRED และวันถัดไปงานนี้จะไม่หยิบอีก (หยิบเฉพาะ PENDING)
+                # จึงต้องให้คนแก้: บอกคำสั่งส่งใหม่ที่พร้อมรัน และ main() คืน exit 1 ให้ scheduler เห็น
+                fix = (f"py src/resubmit_card.py --source-key {row['source_key']} "
+                       f"--routing-value {row['routing_value']} --cycle {cycle_id}")
+                errors.append({**key, "error": str(exc), "card_left": "EXPIRED", "fix": fix})
                 print(f"ERROR resend {cycle_id}/{request_id}: {exc}", file=sys.stderr)
+                print(f"      การ์ดค้าง EXPIRED (จะไม่ถูกส่งใหม่อัตโนมัติ) แก้สาเหตุแล้วรัน: {fix}", file=sys.stderr)
 
         return {
             "checked": len(pending),
@@ -230,7 +235,9 @@ def main() -> int:
                                 source_key=args.source_key)
     import json
     print(json.dumps(summary, ensure_ascii=False, indent=2))
-    return 0
+    # 1 = มีการ์ดที่ resend ไม่สำเร็จ (ค้าง EXPIRED ต้องให้คนแก้) — scheduler จะเห็นว่าล้ม
+    # skipped_race ไม่นับ (มีคนกด/ส่งแทรกก่อน เป็นเรื่องปกติ)
+    return 1 if summary.get("errors") else 0
 
 
 if __name__ == "__main__":

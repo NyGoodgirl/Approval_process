@@ -16,7 +16,7 @@
 ลำดับในวันเดียวกัน: 03:00 unified (วันที่ 1) → 04:00 retention → 05:30 sync → 06:00 expire/resend → 06:30 send (วันที่ 25).
 sync รันก่อนส่งการ์ดเสมอ เพื่อให้ owner/admin ใหม่มีผลในรอบนั้น. วันที่ 25 `expire` รันก่อน `send` จึงไม่แตะการ์ดที่เพิ่งส่ง.
 
-task ที่เลิกใช้: `ApprovalEscalateAdminDaily` (เดิม `run_daily_escalate.ps1` → `escalate_to_admin.py`) — **เลิกใช้ (legacy)** เพราะการ์ดทุกใบ (ใบแรกวันที่ 25 และทุกใบที่ `expire_and_resend` ส่งซ้ำรายวัน) ส่งถึง owner และ admin พร้อมกันอยู่แล้ว ส่วน escalate ส่ง `card_version` ใหม่ให้ admin คนเดียว ทำให้การ์ดของ owner เป็น `STALE_CARD`. `register_tasks.ps1` ถอน task ชื่อนี้ออกให้ถ้ามี (เหมือน `ApprovalScanLoadMonthly`). `src/escalate_to_admin.py` และ `run_daily_escalate.ps1` ยังอยู่ในโฟลเดอร์ ใช้มือเท่านั้น และไม่มี job ตั้งเวลาเรียก. คอลัมน์ `approval_status.escalated_at` ยังอยู่ใน schema แต่ไม่มี job ตั้งเวลาเขียนแล้ว.
+task ที่เลิกใช้: `ApprovalEscalateAdminDaily` (เดิม `run_daily_escalate.ps1` → `escalate_to_admin.py`) — **เลิกใช้ (legacy)** เพราะการ์ดทุกใบ (ใบแรกวันที่ 25 และทุกใบที่ `expire_and_resend` ส่งซ้ำรายวัน) ส่งถึง owner และ admin พร้อมกันอยู่แล้ว ส่วน escalate ส่ง `card_version` ใหม่ให้ admin คนเดียว ทำให้การ์ดของ owner เป็น `STALE_CARD`. `register_tasks.ps1` ถอน task ชื่อนี้ออกให้ถ้ามี (เหมือน `ApprovalScanLoadMonthly`). `src/escalate_to_admin.py` และ `run_daily_escalate.ps1` ยังอยู่ในโฟลเดอร์ ใช้มือเท่านั้น และไม่มี job ตั้งเวลาเรียก. `escalate_to_admin.py` ปฏิเสธการทำงานจริง (`REFUSED`, exit 2) ถ้าไม่ใส่ `--i-know-this-is-legacy` ดังนั้น `run_daily_escalate.ps1` ถูกปฏิเสธด้วย ยกเว้นรันด้วย `-DryRun` (`--dry-run` ใช้ได้โดยไม่ต้องใส่ flag). คอลัมน์ `approval_status.escalated_at` ยังอยู่ใน schema แต่ไม่มี job ตั้งเวลาเขียนแล้ว.
 
 task ที่เลิกใช้อีกตัว: `ApprovalScanLoadMonthly` (เดิม `run_monthly_scan.ps1` → `scan_load.py` → `hr_position_target`) — ไม่ลงทะเบียนแล้ว และ `register_tasks.ps1` ถอน task ชื่อนี้ออกให้ถ้าเคยติดตั้งไว้.
 `run_monthly_scan.ps1` เก็บไว้เป็น **legacy (CANONICAL, only used by old tests)** ไม่ควรสั่งกับระบบจริง (เรียก `scan_load.py` + `snapshot.py` ของเส้นทาง 7 คอลัมน์เดิม).
@@ -38,13 +38,14 @@ wrapper ของ send ใช้เดือนปัจจุบันตาม
 |---|---|---|---|---|
 | `run_daily_sync_config.ps1` | `-DryRun`, `-DeactivateMissing` | `--dry-run` = ไม่เขียน DB/List | 0 ปกติ, 1 มีแถว List ถูกปฏิเสธ, 2 ล้มเหลว | `sync_config_<yyyy-MM-dd_HHmmss>.log` |
 | `run_monthly_send.ps1` | `-DryRun`, `-Cycle` | `--dry-run` = แสดงแผน ไม่ส่งการ์ด | 0 ปกติ, 1 มีบริษัทส่งไม่สำเร็จ, 2 fatal / cycle ผิดรูปแบบ | `send_monthly_<stamp>.log` |
-| `run_daily_expire.ps1` | `-DryRun`, `-SourceKey` | `--dry-run` = **ดูแผนเฉยๆ ไม่แก้ DB ไม่ส่ง** | 0 (สรุปผลเป็น JSON ใน log; resend ที่ล้มอยู่ใน `errors`) | `expire_<stamp>.log` |
+| `run_daily_expire.ps1` | `-DryRun`, `-SourceKey` | `--dry-run` = **ดูแผนเฉยๆ ไม่แก้ DB ไม่ส่ง** | 0 ปกติ, 1 มี resend ล้ม (การ์ดค้าง `EXPIRED` ไม่ retry เอง; ดู `errors[].fix` ใน log = คำสั่ง `resubmit_card` ที่ต้องรัน) | `expire_<stamp>.log` |
 | `run_monthly_unified.ps1` | `-Cycle`, `-DryRun`, `-NoSnapshot` | `--dry-run` = ไม่เขียน target/ไม่ mark/ไม่ปิดบริษัท/ไม่ snapshot (exit 0 เสมอ) | 0 ปกติ, 1 merge/closure/snapshot ล้ม (เมื่อมี fail จะข้าม snapshot), 2 snapshot `BLOCKED` | `unified_scan_<cycle>_<stamp>.log` |
 | `run_daily_retention.ps1` | `-DryRun`, `-Days` | `--dry-run` = นับอย่างเดียว | 0 ปกติ, 1 error หรือ `-Days` < 30 | `retention_<stamp>.log` |
 
 - wrapper ไม่เปิด flag ที่ใช้เฉพาะทดสอบ/ผู้ดูแล: `--no-send`, `--now`, `--force`, `--lead-days`, `--expiry-hours`, `--cutoff`, `--overwrite` (snapshot) — ต้องเรียก `py src/<ไฟล์>.py` เอง.
   โดยเฉพาะ `scan_unified` ผ่าน wrapper **ไม่ส่ง `--force`/`--overwrite` ให้ snapshot เด็ดขาด** (ให้คนตัดสินใจเมื่อ `BLOCKED`).
 - `run_monthly_unified.ps1` แสดงคำเตือนแยกเมื่อ exit 2 ("snapshot ถูก BLOCKED ... ตามงานหรือรัน `snapshot_unified.py --force`") และเมื่อ exit อื่นที่ไม่ใช่ 0.
+- `run_daily_expire.ps1` แสดงคำเตือนเมื่อ exit ไม่ใช่ 0 (มีการ์ดที่ resend ล้มและค้าง `EXPIRED`): ดู `errors[].fix` ใน log แล้วรันคำสั่ง `resubmit_card` นั้นหลังแก้สาเหตุ.
 - log ไม่ถูก rotate/ลบอัตโนมัติ (ตอนนี้ในโฟลเดอร์มีไฟล์ทดสอบเก่าอยู่ไม่กี่ไฟล์).
 
 ## ลงทะเบียน / ถอน task

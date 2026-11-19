@@ -159,7 +159,7 @@ ALTER TABLE dbo.non_sap_target                 ADD [new_column] NVARCHAR(4000) N
 | `scripts/cutover_wide_tables.py` | สลับชื่อตารางเป็นชื่อสุดท้าย (ทำไปแล้ว มี `--rollback`) |
 | `scripts/rename_v2_constraints.py` | เอาคำลงท้าย `_v2` ออกจากชื่อ constraint/index (ทำไปแล้ว) |
 | `scripts/set_source_active.py` | เปิด/ปิด `source_registry.active` ของ source (ปฏิเสธการปิดถ้ายังมี rule active) |
-| `scripts/_undo_dry_run_card.py` | ลบแถว PENDING + snapshot ที่ `send_card --dry-run` ทิ้งไว้ (เฉพาะการ์ดที่ไม่เคยถูกส่ง) |
+| `scripts/_undo_dry_run_card.py` | ลบแถว PENDING + snapshot ที่ `send_card --no-send` (หรือ `--dry-run` รุ่นเก่า) ทิ้งไว้ (เฉพาะการ์ดที่ไม่เคยถูกส่ง) |
 | `sql/migrate_registry_layout.sql` | เพิ่มคอลัมน์ `source_registry.layout` |
 | `sql/wide_non_sap.sql`, `sql/wide_sap.sql` | สร้างตาราง WIDE บน DB ใหม่ (รันซ้ำได้ ไม่สร้างของที่มีอยู่) |
 

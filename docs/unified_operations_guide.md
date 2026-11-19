@@ -47,10 +47,10 @@
 
 | ขั้น | ทำอะไร |
 |---|---|
-| 1. เลือกการ์ด | `approval_status` ของ `cycle_id` ที่ `status = 'APPROVED'`, `responded_at IS NOT NULL`, `responded_at < cutoff` (default cutoff = เวลาปัจจุบัน ICT; ตั้งได้ด้วย `--cutoff`) ข้ามแถวที่ `load_status` เป็น `LOADED` หรือ `SUPERSEDED` แถวที่ `load_status` เป็น NULL / `FAILED` / `SKIPPED_EMPTY_SOURCE` ถูกเลือกอีกครั้ง |
+| 1. เลือกการ์ด | `approval_status` ของ `cycle_id` ที่ `status = 'APPROVED'`, `responded_at IS NOT NULL`, `responded_at < cutoff` (default cutoff = เวลาปัจจุบัน ICT; ตั้งได้ด้วย `--cutoff`) ข้ามแถวที่ `load_status` เป็น `LOADED`, `SUPERSEDED` หรือ `SKIPPED_OLDER_CYCLE` แถวที่ `load_status` เป็น NULL / `FAILED` / `SKIPPED_EMPTY_SOURCE` ถูกเลือกอีกครั้ง |
 | 2. ล่าสุดต่อคู่ | จัดกลุ่มตาม `(source_key, routing_value)` ชนะ = `responded_at` ล่าสุด (เท่ากันใช้ `card_version` สูงกว่า) ที่เหลือถูก mark `load_status = 'SUPERSEDED'` (ปกติไม่เกิดเพราะมี unique index `UX_status_one_card_per_company` 1 บริษัท = 1 การ์ด/รอบ) |
 | 3. merge | `merge_one(source_key, company, cycle, request_id, card_version, source_system)` ต่อคู่ โดย `card_version` = ใบที่ APPROVED และ `source_system` = ที่ประทับใน `approval_status` ตอนส่งการ์ด (เลือกตาราง target) |
-| 4. mark | ผล `LOADED` → `load_status = 'LOADED'` (+ `loaded_at`) · `SKIPPED_EMPTY_SOURCE` → `'SKIPPED_EMPTY_SOURCE'` · ผลอื่นทั้งหมด (NO_CONFIG, REJECTED_OLDER_CYCLE, FAILED_*) → `'FAILED'` และ `any_fail = true` ไม่หยุดทั้งรอบ ทำคู่ถัดไปต่อ |
+| 4. mark | ผล `LOADED` → `load_status = 'LOADED'` (+ `loaded_at`) · `SKIPPED_EMPTY_SOURCE` → `'SKIPPED_EMPTY_SOURCE'` · `REJECTED_OLDER_CYCLE` → `'SKIPPED_OLDER_CYCLE'` (สถานะสุดท้าย ไม่ตั้ง `any_fail`) · ผลอื่นทั้งหมด (NO_CONFIG, FAILED_*) → `'FAILED'` และ `any_fail = true` ไม่หยุดทั้งรอบ ทำคู่ถัดไปต่อ |
 | 5. closures | `run_closures(cycle)` ถ้ามีผล `FAILED*` → `any_fail = true` |
 | 6. snapshot | `snapshot_all(cycle)` (ไม่ force ไม่ overwrite) ถ้า `any_fail` จะข้ามและรายงาน `SNAPSHOT_SKIPPED_DUE_TO_FAILURE` (เฉพาะใน output JSON ไม่เขียน `scan_load_log`) |
 
@@ -63,7 +63,7 @@
 | code | ความหมาย |
 |---|---|
 | 0 | ทุกอย่างผ่าน (หรือ `--no-snapshot` / `--dry-run` ที่ไม่มี fail) |
-| 1 | `any_fail`: merge ของการ์ดใดได้ผลอื่นนอกจาก `LOADED` / `SKIPPED_EMPTY_SOURCE` (NO_CONFIG, REJECTED_OLDER_CYCLE, FAILED_*) หรือ closure ใดได้ผล `FAILED*` · หรือ snapshot ระบบใดระบบหนึ่ง `SNAPSHOT_FAILED` |
+| 1 | `any_fail`: merge ของการ์ดใดได้ผลอื่นนอกจาก `LOADED` / `SKIPPED_EMPTY_SOURCE` / `REJECTED_OLDER_CYCLE` (NO_CONFIG, FAILED_*) หรือ closure ใดได้ผล `FAILED*` · หรือ snapshot ระบบใดระบบหนึ่ง `SNAPSHOT_FAILED` |
 | 2 | merge/closure ผ่านหมด แต่ snapshot ระบบใดระบบหนึ่ง `SNAPSHOT_BLOCKED` (ข้อมูลยังไม่ครบ) |
 
 ลำดับความรุนแรงเมื่อมีหลายระบบ: 1 (FAILED) > 2 (BLOCKED) > 0
@@ -216,11 +216,11 @@ freeze แถว `is_active = 1` ของตาราง target ของระ
 
 | ผลล่าสุด | จัดกลุ่ม |
 |---|---|
-| `LOADED`, `CLOSED` | ผ่าน |
+| `LOADED`, `CLOSED`, `REJECTED_OLDER_CYCLE` | ผ่าน (`REJECTED_OLDER_CYCLE` = โหลดรอบที่ใหม่กว่าไปแล้ว ไม่มีอะไรของรอบนี้ต้องโหลดอีก) |
 | `SKIPPED_EMPTY_SOURCE` และผลล่าสุดของรอบก่อนหน้า (ที่เป็น LOADED / SKIPPED_EMPTY_SOURCE / CLOSED) **ไม่ใช่** `LOADED` | ผ่าน (เคยว่างอยู่แล้ว) |
 | `SKIPPED_EMPTY_SOURCE` และรอบก่อนหน้าเป็น `LOADED` | **กลุ่ม C** เคยมีข้อมูลแต่รอบนี้ว่าง ต้องยืนยันด้วยคน (`--force`) |
 | `NO_CONFIG` หรือ `FAILED*` | **กลุ่ม B** โหลดไม่สำเร็จ แก้สาเหตุแล้ว merge ใหม่ |
-| ไม่มีผลเลย หรือผลอื่น (เช่น `REJECTED_OLDER_CYCLE`) | **กลุ่ม A** ยังไม่มีผล scan (ตามให้ผู้อนุมัติกด / ตรวจว่าการ์ดถูกส่ง) |
+| ไม่มีผลเลย หรือผลอื่น | **กลุ่ม A** ยังไม่มีผล scan (ตามให้ผู้อนุมัติกด / ตรวจว่าการ์ดถูกส่ง) |
 
 ### 3.3 Exit code ของ `snapshot_unified.py`
 
@@ -288,7 +288,7 @@ CHECK อนุญาตค่าข้างต้นและ pattern `FAILED[
 
 ### 5.2 ค่า `approval_status.load_status`
 
-`LOADED`, `SUPERSEDED`, `SKIPPED_EMPTY_SOURCE`, `FAILED` (หรือ NULL = ยังไม่ผ่านการโหลด) เขียนโดย `scan_unified`
+`LOADED`, `SUPERSEDED`, `SKIPPED_EMPTY_SOURCE`, `SKIPPED_OLDER_CYCLE`, `FAILED` (หรือ NULL = ยังไม่ผ่านการโหลด) เขียนโดย `scan_unified`
 
 ---
 
@@ -380,7 +380,7 @@ powershell -ExecutionPolicy Bypass -File scheduler\run_monthly_unified.ps1 -Cycl
 | `ApprovalUnifiedMonthly` | วันที่ 1, 03:00 | `scan_unified.py` (ผ่าน `run_monthly_unified.ps1`, ไม่ส่ง `--force` / `--overwrite`) |
 | `ApprovalRetentionDaily` | ทุกวัน 04:00 | `retention_purge.py` |
 
-`ApprovalScanLoadMonthly` และ `ApprovalEscalateAdminDaily` ถูกเลิกใช้ (ถอนเมื่อลงทะเบียนใหม่) escalate เลิกเพราะการ์ดทุกใบส่งถึง owner และ admin พร้อมกันอยู่แล้ว และใบ escalate (admin คนเดียว, `card_version`+1) ทำให้การ์ดของ owner เป็น `STALE_CARD`; `src/escalate_to_admin.py` เก็บไว้เป็น legacy ใช้มือเท่านั้น
+`ApprovalScanLoadMonthly` และ `ApprovalEscalateAdminDaily` ถูกเลิกใช้ (ถอนเมื่อลงทะเบียนใหม่) escalate เลิกเพราะการ์ดทุกใบส่งถึง owner และ admin พร้อมกันอยู่แล้ว และใบ escalate (admin คนเดียว, `card_version`+1) ทำให้การ์ดของ owner เป็น `STALE_CARD`; `src/escalate_to_admin.py` เก็บไว้เป็น legacy ใช้มือเท่านั้น (รันจริงต้องใส่ `--i-know-this-is-legacy` ไม่งั้น `REFUSED` exit 2; `--dry-run` ใช้ได้)
 
 ---
 
@@ -397,7 +397,7 @@ powershell -ExecutionPolicy Bypass -File scheduler\run_monthly_unified.ps1 -Cycl
 | `FAILED_DELETE_THRESHOLD` | แถวที่จะถูกมาร์ค DELETED เกินเกณฑ์ (หัวข้อ 1.3) | `error_message` (`delete N/M เกินเกณฑ์`) | ตรวจว่าการลบเป็นของจริง ถ้าใช่ ปรับ `source_registry.delete_threshold_pct` หรือ `SCAN_DELETE_PCT` / `SCAN_DELETE_MIN` แล้วรัน `scan_unified` ใหม่ (การ์ดยัง APPROVED, `load_status = 'FAILED'` จึงถูกเลือกอีกครั้ง) |
 | `FAILED_LOCK` | merge ของคู่เดียวกันกำลังรัน | process อื่นที่รัน `merge_one` | รันใหม่เมื่อ process เดิมจบ |
 | `FAILED_EXCEPTION` | error ระบบ/DB | `error_message` (ชื่อ class + SQLSTATE) และ log ของ scheduler | แก้สาเหตุแล้วรันใหม่ (transaction ถูก rollback แล้ว target ไม่เปลี่ยน) |
-| `REJECTED_OLDER_CYCLE` | รัน cycle เก่ากว่า `ops.source_load_status.last_cycle_id` | `last_cycle_id` ของคู่ | ตรวจว่าใช้ cycle ถูกต้อง |
+| `REJECTED_OLDER_CYCLE` | รัน cycle เก่ากว่า `ops.source_load_status.last_cycle_id` | `last_cycle_id` ของคู่ | ไม่บล็อกแล้ว: `load_status = 'SKIPPED_OLDER_CYCLE'` (สถานะสุดท้าย ไม่นับ fail ไม่ถูกหยิบซ้ำ snapshot ยังถ่าย exit ไม่เป็น 1) ไม่ต้องทำอะไร เว้นแต่ข้อมูลรอบเก่านั้นควรถูกโหลดจริง (ต้องแก้มือ) |
 | `SKIPPED_EMPTY_SOURCE` | snapshot ว่าง (บริษัทไม่มีแถวใน `hr` ตอนส่ง) | `header.row_count = 0` | target ไม่ถูกแตะ ถ้าบริษัทเลิกใช้ ให้ปิดบริษัท (หัวข้อ 1.6) ถ้าไม่ตั้งใจ ต้องให้ HR โหลดข้อมูลแล้วส่งการ์ดใหม่ในรอบถัดไป |
 
 หลังผล `FAILED*` ที่เกิดจาก `scan_unified`: `approval_status.load_status = 'FAILED'` และคู่นั้นจะถูกเลือกอีกครั้งเมื่อรัน `scan_unified` ใหม่
@@ -421,7 +421,7 @@ powershell -ExecutionPolicy Bypass -File scheduler\run_monthly_unified.ps1 -Cycl
 | `freshness_flag = FAILING` | `last_result` เป็น `FAILED_*` ดู `scan_load_log` ของคู่นั้น สถานะหายเมื่อ merge สำเร็จ |
 | `freshness_flag = STALE` | ไม่มีการโหลดสำเร็จใหม่เกิน `expected_refresh_days + grace_days` |
 | `freshness_flag = NEVER_LOADED` | ยังไม่มีผล merge ของคู่นั้นใน `ops.source_load_status` |
-| การ์ด APPROVED แล้วแต่ไม่ถูกโหลด | ตรวจ `approval_status.cycle_id` ตรงกับ `--cycle`, `responded_at < cutoff`, `load_status` ไม่ใช่ `LOADED`/`SUPERSEDED` |
+| การ์ด APPROVED แล้วแต่ไม่ถูกโหลด | ตรวจ `approval_status.cycle_id` ตรงกับ `--cycle`, `responded_at < cutoff`, `load_status` ไม่ใช่ `LOADED`/`SUPERSEDED`/`SKIPPED_OLDER_CYCLE` |
 | บริษัทปิดแล้วแต่ยังเห็นแถว ACTIVE | ตรวจว่า `closed_from_cycle <= cycle`, rule ยัง `active = 1` ตอนรัน และผล `CLOSED` ใน `scan_load_log` |
 | clone ล้มตอนส่งการ์ด (`send_monthly` ขึ้น `[FAIL]`) | view กับตาราง snapshot คอลัมน์ไม่ตรง / key ซ้ำหรือ NULL ใน `hr` / ไม่ได้เปิด snapshot isolation ดู `design_approval_snapshot.md` หัวข้อ 3 |
 

@@ -121,7 +121,7 @@ snapshot ที่ `row_count = 0` (header มีแต่ไม่มีแถ�
 
 | ที่ | ค่า |
 |---|---|
-| `approval_status.load_status` | `LOADED` (+`loaded_at`), `SKIPPED_EMPTY_SOURCE`, `SUPERSEDED`, `FAILED` (ผลอื่นทุกชนิดรวม `NO_CONFIG`/`REJECTED_OLDER_CYCLE`), `NULL` = ยังไม่ถึงรอบโหลด |
+| `approval_status.load_status` | `LOADED` (+`loaded_at`), `SKIPPED_EMPTY_SOURCE`, `SUPERSEDED`, `SKIPPED_OLDER_CYCLE` (ผล `REJECTED_OLDER_CYCLE` = สถานะสุดท้าย ไม่นับ fail ไม่ถูกหยิบซ้ำ), `FAILED` (ผลอื่นทุกชนิดรวม `NO_CONFIG`/`FAILED_*`), `NULL` = ยังไม่ถึงรอบโหลด |
 | `scan_load_log.result` | `LOADED`, `CLOSED`, `SKIPPED_EMPTY_SOURCE`, `NO_CONFIG`, `REJECTED_OLDER_CYCLE`, `FAILED_*` (`FAILED_DQ`, `FAILED_LOCK`, `FAILED_NO_SNAPSHOT`, `FAILED_SNAPSHOT_INCOMPLETE`, `FAILED_DELETE_THRESHOLD`, `FAILED_EXCEPTION`), `SNAPSHOT*` — `run_id = unified:<cycle>`, `dry_run` เป็น 0 เสมอ (dry-run ไม่เขียนแถวผลสำเร็จ) |
 | `ops.source_load_status` (PK source_key, company_code) | `last_cycle_id` (ไม่ถอยหลัง), `last_result`, `last_loaded_at`, `last_attempt_at`, `source_as_of`, `active_rows` |
 
@@ -146,9 +146,9 @@ snapshot ที่ `row_count = 0` (header มีแต่ไม่มีแถ�
 
 | กลุ่ม | เงื่อนไข | ผล |
 |---|---|---|
-| ผ่าน | `LOADED`, `CLOSED` | — |
+| ผ่าน | `LOADED`, `CLOSED`, `REJECTED_OLDER_CYCLE` (โหลดรอบที่ใหม่กว่าไปแล้ว ไม่มีอะไรของรอบนี้ต้องโหลดอีก) | — |
 | ผ่าน | `SKIPPED_EMPTY_SOURCE` และรอบก่อนหน้าเป็น `SKIPPED_EMPTY_SOURCE`/`CLOSED`/ไม่มี baseline | ผ่าน |
-| **A** | ไม่มีผล scan เลยในรอบนี้ (ยังไม่ approve / REJECTED / EXPIRED-LAPSED / ไม่ถูกหยิบ) หรือผลล่าสุดเป็นค่าอื่นที่ไม่อยู่ในกลุ่มอื่น (เช่น `REJECTED_OLDER_CYCLE`) | `BLOCKED` |
+| **A** | ไม่มีผล scan เลยในรอบนี้ (ยังไม่ approve / REJECTED / EXPIRED-LAPSED / ไม่ถูกหยิบ) หรือผลล่าสุดเป็นค่าอื่นที่ไม่อยู่ในกลุ่มอื่น | `BLOCKED` |
 | **B** | ผลล่าสุด `NO_CONFIG` หรือขึ้นต้น `FAILED` | `BLOCKED` |
 | **C** | `SKIPPED_EMPTY_SOURCE` ตอนนี้ แต่ baseline รอบก่อนเป็น `LOADED` (เคยมีข้อมูลแล้วว่างลง) | `BLOCKED` |
 

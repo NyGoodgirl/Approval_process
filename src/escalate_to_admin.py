@@ -9,8 +9,8 @@ the ApprovalEscalateAdminDaily task; the code is kept for manual use only.
 Each PENDING card that hasn't been escalated gets marked atomically, then
 resent to the admin through send_card with card_version bumped.
 
-Run: py src/escalate_to_admin.py [--dry-run] [--now 2026-11-30T12:00:00Z] [--lead-days 1]
-     py src/escalate_to_admin.py --force   # skip the deadline check
+Run: py src/escalate_to_admin.py --dry-run [--now 2026-11-30T12:00:00+07:00] [--lead-days 1]
+     py src/escalate_to_admin.py --i-know-this-is-legacy [--force]   # refuses without the flag
 """
 
 from __future__ import annotations
@@ -198,7 +198,17 @@ def main() -> int:
                     help="ประมวลผลเฉพาะ source_key นี้ (เริ่มต้น=ทุก source)")
     ap.add_argument("--force", action="store_true",
                     help="ข้ามเช็ค deadline — escalate ทันที (เทสต์/รันมือ)")
+    ap.add_argument("--i-know-this-is-legacy", action="store_true",
+                    help="ต้องใส่เพื่อให้ทำงานจริง (ยกเว้น --dry-run): escalate เลิกใช้แล้ว")
     args = ap.parse_args()
+
+    if not args.dry_run and not args.i_know_this_is_legacy:
+        print("REFUSED: escalation is retired. It sends a new card to the admin only, which turns the "
+              "owner's card into STALE_CARD without giving the owner a new one; every card already goes "
+              "to the owner and the admin together.\n"
+              "Run with --i-know-this-is-legacy only if you really want an admin-only card "
+              "(--dry-run shows the plan without it).", file=sys.stderr)
+        return 2
 
     plan = args.dry_run or os.environ.get("DRY_RUN", "").strip() == "1"
     summary = escalate_to_admin(

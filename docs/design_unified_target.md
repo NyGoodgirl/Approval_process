@@ -66,7 +66,7 @@ Schema ที่เกี่ยวข้อง: `approval` (config + state), `db
 | 1 | `source_registry.active=1` และ routing_rule `active=1` | `NO_CONFIG` |
 | 2 | snapshot/target มีคอลัมน์ data ตรงกัน | `NO_CONFIG` (ข้อความบอกคอลัมน์ที่ต่าง) |
 | 3 | `sp_getapplock` `NSMERGE_<source>_<company>` (Exclusive, owner = transaction, รอ 10 วินาที) | `FAILED_LOCK` |
-| 4 | cycle guard (หลังได้ lock): `cycle < last_cycle_id` | `REJECTED_OLDER_CYCLE` |
+| 4 | cycle guard (หลังได้ lock): `cycle < last_cycle_id` | `REJECTED_OLDER_CYCLE` (`scan_unified` ตั้ง `approval_status.load_status = SKIPPED_OLDER_CYCLE` สถานะสุดท้าย ไม่นับ fail) |
 | 5 | ต้องมี header ของ `card_version` | `FAILED_NO_SNAPSHOT` (ไม่ fallback ไปอ่าน hr สด) |
 | 6 | จำนวนแถวใน snapshot = `header.row_count` | `FAILED_SNAPSHOT_INCOMPLETE` |
 | 7 | DQ: `company_code`/`business_key` NULL, หรือ `business_key` ซ้ำ | `FAILED_DQ` |
@@ -148,7 +148,7 @@ SELECT DISTINCT source_key FROM dbo.non_sap_target WHERE load_batch_key = '2027-
 - snapshot ว่าง -> `SKIPPED_EMPTY_SOURCE` target ไม่เปลี่ยน
 - ไม่มี header -> `FAILED_NO_SNAPSHOT`; แถวไม่ครบ -> `FAILED_SNAPSHOT_INCOMPLETE`; key ซ้ำ/NULL -> `FAILED_DQ`
 - delete เกินเกณฑ์ (> 10 แถว และ > 20% หรือ `delete_threshold_pct`) -> `FAILED_DELETE_THRESHOLD`; ไม่เกินเกณฑ์ผ่าน
-- approve cycle เก่าหลัง cycle ใหม่ -> `REJECTED_OLDER_CYCLE` และ `source_load_status` ไม่เปลี่ยน
+- approve cycle เก่าหลัง cycle ใหม่ -> `REJECTED_OLDER_CYCLE` และ `source_load_status` ไม่เปลี่ยน; `scan_unified` ตั้ง `load_status = SKIPPED_OLDER_CYCLE` (ไม่นับ fail, snapshot รายเดือนยังถ่าย, guard นับว่าครบ ไม่อยู่กลุ่ม A, ไม่ถูกหยิบซ้ำ)
 - merge หลังสร้าง snapshot รายเดือนของรอบ -> `post_snapshot=1`
 - `FAILED_*` ทำให้ freshness (NON_SAP และ SAP) เป็น FAILING และคง `last_loaded_at`/`active_rows` เดิม; `NO_CONFIG`/`REJECTED_OLDER_CYCLE` ไม่เปลี่ยน freshness
 - merge รอบที่สอง hash เท่าเดิม -> `inserted=0`, `updated=0`

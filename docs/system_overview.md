@@ -117,12 +117,14 @@ dbo.NON_SAP_<yyyyMM> | dbo.SAP_<yyyyMM>
    ซ่อนคอลัมน์ละเอียดอ่อนเป็นค่าเริ่มต้น (บัตรประชาชน ภาษี ประกันสังคม พาสปอร์ต ธนาคาร เงินเดือน/ค่าตอบแทน) ปรับด้วย `EXPORT_HIDE_COLUMNS`
    ล้มได้ = ส่งการ์ดโดยไม่มีปุ่ม View
 4. ปั้น Adaptive Card; ยิง Power Automate **ถึง owner และ admin พร้อมกัน** (แต่ละคนมี `event_id` ของตัวเอง ใครกดก่อนชนะ)
-5. **บันทึก `approval_status` = `PENDING`** (หลังยิง PA สำเร็จ) `card_version=1`, `expires_at = ตอนนี้ + 24 ชม.`, `action=SENT`
+5. **บันทึก `approval_status` = `PENDING`** (หลังยิง PA สำเร็จ) `card_version=1`, `expires_at = ตอนนี้ + 24 ชม.`, `action=SENT`, `event_id` = ของผู้รับคนแรกที่ PA รับจริง, `sent_to` = บทบาทที่ PA รับจริง (`OWNER,ADMIN` / `OWNER` / `ADMIN`; NULL = ไม่ได้ส่ง เช่น `--no-send`) ถ้าถึงเฉพาะ admin แถวยังเป็น `PENDING` (`sent_to='ADMIN'`) และ `send_card` พิมพ์ `[WARN] การ์ดถึงเฉพาะ ADMIN ไม่ถึง OWNER`; ถ้าไม่มีใครได้รับจะไม่บันทึก PENDING. ทุก resend/resubmit ตั้ง `sent_to` ใหม่
 
 | โหมด | ผล |
 |---|---|
 | `send_monthly --dry-run` | พิมพ์แผนเท่านั้น ไม่เขียนอะไร |
-| `send_card --dry-run` | **ไม่ใช่ read-only** ข้ามแค่การยิง PA/export แต่ clone snapshot + บันทึก PENDING จริง (มีคำเตือน) ทำให้ `send_monthly` ข้ามบริษัทนั้นของรอบนี้ |
+| `send_card` กับบริษัทที่มีการ์ดของรอบนั้นแล้ว | **ปฏิเสธ** ก่อน clone/export/ยิง PA พร้อมบอกคำสั่งที่ควรใช้ (ไม่เขียนทับ แม้การ์ดจะ APPROVED แล้ว) |
+| `send_card --dry-run` (`DRY_RUN=1`) | พิมพ์แผน JSON (`PLANNED`/`WOULD_FAIL`, ผู้รับ, `rows_in_hr_now`, `columns_match`, ชื่อไฟล์ export, `existing_card`, `problems`) ไม่เขียนอะไร ไม่ยิง PA ไม่ export; exit 0/1 |
+| `send_card --no-send` | ทดสอบ: clone snapshot + บันทึก PENDING จริง แต่ไม่ยิง PA/export (มีคำเตือน) ทำให้ `send_monthly` ข้ามบริษัทนั้นของรอบนี้ ใช้คู่กับ `--dry-run` ไม่ได้ ล้างด้วย `scripts/_undo_dry_run_card.py` |
 
 ---
 
@@ -139,8 +141,9 @@ dbo.NON_SAP_<yyyyMM> | dbo.SAP_<yyyyMM>
 | HTTP 400 | payload ผิด (decision ไม่ใช่ APPROVE/REJECT, id ผิดรูปแบบ, `responder_email` ไม่ใช่อีเมล, ฟิลด์ยาวเกิน/มีอักขระควบคุม) หรือ `event_id` ซ้ำแต่ข้อมูลต่าง | — |
 | `UNAUTHORIZED_RESPONDER` + reason | `UNKNOWN_REQUEST` (ไม่มีการ์ด), `NO_ROUTING_CONFIG`, `NOT_OWNER_OR_ADMIN` | ไม่เขียน (ปฏิเสธก่อน claim) |
 | `DUPLICATE_IGNORED` | `event_id` นี้เคยถูกประมวลแล้ว (หรือกำลังประมวลไม่เกิน 300 วินาที) | ไม่เพิ่มแถว |
-| `REJECTED_STAMP` + reason | `NOT_PENDING` (ตัดสินไปแล้ว/หมดอายุแล้ว), `STALE_CARD` (card_version ไม่ใช่ใบล่าสุด), `EXPIRED` (เลย `expires_at`) | `processing_status = IGNORED`, เหตุผลที่ `error_type` |
+| `REJECTED_STAMP` + reason | `NOT_PENDING` (ตัดสินไปแล้ว/หมดอายุแล้ว; ยกเว้นกรณี `already recorded` ด้านล่าง), `STALE_CARD` (card_version ไม่ใช่ใบล่าสุด), `EXPIRED` (เลย `expires_at`) | `processing_status = IGNORED`, เหตุผลที่ `error_type` |
 | `COMPLETED` | กดใบล่าสุดที่ PENDING และยังไม่หมดอายุ | `processing_status = COMPLETED` |
+| `COMPLETED` + `"note": "already recorded"` | `mark_decision` ได้ `NOT_PENDING` แต่แถวการ์ดเก็บคำตัดสินนี้ไว้แล้ว (`APPROVED` สำหรับ APPROVE / `REJECTED` สำหรับ REJECT) บน `card_version` เดียวกัน, `responded_by` เดียวกัน (ไม่สนตัวพิมพ์), `responder_role` เดียวกัน: รอบก่อน stamp ผ่านแต่ `complete()` ล้ม (HTTP 500) แล้ว PA retry | ปิดแถวเป็น `COMPLETED` |
 | HTTP 500 `processing failed` | stamp/audit ล้ม | `FAILED` (เก็บเฉพาะชื่อ exception) retry ได้ |
 
 - สิทธิ์: owner หรือ admin ของ rule เทียบด้วย **Entra object id**; เทียบด้วย UPN ได้เฉพาะเมื่อตั้ง `CALLBACK_ALLOW_UPN_FALLBACK=1` และ rule ไม่มี object id (dev/POC)
@@ -156,7 +159,7 @@ register_send ─► PENDING ─► APPROVED ─► (scan_unified: load_status =
                     └─► EXPIRED ─► resend: PENDING (card_version+1)   [ก่อนวันที่ 1 ของเดือนถัดจาก cycle]
                                 └► คงค้าง EXPIRED (lapse)             [ตั้งแต่วันที่ 1 ของเดือนถัดจาก cycle]
 ```
-`load_status` (หลัง APPROVED): `LOADED` / `SUPERSEDED` (มีใบใหม่กว่าของบริษัทเดียวกัน) / `SKIPPED_EMPTY_SOURCE` / `FAILED` (รันซ้ำจะหยิบใหม่)
+`load_status` (หลัง APPROVED): `LOADED` / `SUPERSEDED` (มีใบใหม่กว่าของบริษัทเดียวกัน) / `SKIPPED_EMPTY_SOURCE` / `SKIPPED_OLDER_CYCLE` (การ์ดรอบเก่าที่รอบใหม่กว่าโหลดไปแล้ว สถานะสุดท้าย ไม่หยิบซ้ำ) / `FAILED` (รันซ้ำจะหยิบใหม่)
 
 ---
 
@@ -165,11 +168,13 @@ register_send ─► PENDING ─► APPROVED ─► (scan_unified: load_status =
 **`expire_and_resend`** (06:00): หยิบการ์ด `PENDING` ที่ `now >= expires_at` →
 `mark_expired` (atomic) → ถ้ายังไม่ถึงวันที่ 1 ของเดือนถัดจาก cycle: ส่งใหม่ผ่าน `send_card` เป็น `card_version+1`
 (clone snapshot ใหม่ ณ ตอนนั้น, `resend_count+1`, `action=RESEND`, ใบเก่าใช้ไม่ได้ → `STALE_CARD`) · ถ้าถึงแล้ว: `LAPSED` คง `EXPIRED` ไม่ส่งใหม่
-ใบที่ resend ล้มบันทึกเป็น error แล้วไปใบถัดไป
+ใบที่ resend ล้มบันทึกเป็น error แล้วไปใบถัดไป การ์ดใบนั้นค้างเป็น `EXPIRED` และงานวันถัดไปไม่หยิบซ้ำ (ไม่ retry อัตโนมัติ)
+แต่ละ error มี `card_left: EXPIRED` และ `fix` = คำสั่ง `resubmit_card` ที่พร้อมรัน (หัวข้อ 7.1) แก้สาเหตุก่อนแล้วรันคำสั่งนั้น
+exit code: **0** ไม่มี error (ใบที่แพ้ race กับ callback ไม่นับ) · **1** มี resend ล้มอย่างน้อย 1 ใบ (wrapper `run_daily_expire.ps1` พิมพ์คำเตือน)
 
 **`escalate_to_admin` — เลิกใช้ (legacy, ไม่อยู่ใน scheduler)** การ์ดทุกใบ (ส่งครั้งแรกและส่งใหม่ทุกวัน) ส่งถึง owner และ admin พร้อมกันอยู่แล้ว
 ส่วน escalate ส่งการ์ดใบใหม่ (`card_version+1`) ให้ admin คนเดียว ทำให้การ์ดของ owner เป็น `STALE_CARD` โดยไม่ได้ใบใหม่ จึงเลิกใช้
-โค้ดยังอยู่สำหรับรันมือ (`src/escalate_to_admin.py`) และคอลัมน์ `approval_status.escalated_at` ยังอยู่แต่ไม่มีงานตั้งค่าแล้ว
+โค้ดยังอยู่สำหรับรันมือ (`src/escalate_to_admin.py`; ต้องใส่ `--i-know-this-is-legacy` ไม่งั้นพิมพ์ `REFUSED` แล้ว exit 2, `--dry-run` ใช้ได้โดยไม่ต้องใส่) และคอลัมน์ `approval_status.escalated_at` ยังอยู่แต่ไม่มีงานตั้งค่าแล้ว
 
 | flag | `expire_and_resend` (และ `resubmit_card`, `escalate_to_admin`) |
 |---|---|
@@ -195,7 +200,7 @@ register_send ─► PENDING ─► APPROVED ─► (scan_unified: load_status =
 
 ## 8. วันที่ 1: `scan_unified --cycle YYYY-MM`
 
-1. **เลือกการ์ด**: `APPROVED` ของ cycle, `responded_at < cutoff` (default = ตอนนี้ เวลาไทย), `load_status` ไม่ใช่ `LOADED`/`SUPERSEDED`
+1. **เลือกการ์ด**: `APPROVED` ของ cycle, `responded_at < cutoff` (default = ตอนนี้ เวลาไทย), `load_status` ไม่ใช่ `LOADED`/`SUPERSEDED`/`SKIPPED_OLDER_CYCLE`
    ใบล่าสุดต่อ (source, company) ชนะ (เทียบ `responded_at` แล้ว `card_version`)
 2. **`unified_load.merge_one`** ต่อใบ อ่านจาก snapshot ของ `card_version` ที่ถูก APPROVE ตามลำดับ guard:
 
@@ -204,7 +209,7 @@ register_send ─► PENDING ─► APPROVED ─► (scan_unified: load_status =
 | 1 | cycle เป็น `YYYY-MM` | `SystemExit` |
 | 2 | มี source ที่ active และ rule ที่ active; ตาราง snapshot/target คอลัมน์ตรงกัน | `NO_CONFIG` |
 | 3 | ถือ applock ของ (source, company) | `FAILED_LOCK` |
-| 4 | cycle guard: cycle < `last_cycle_id` ของคู่นี้ (ไม่ใช่รอบปิด) | `REJECTED_OLDER_CYCLE` |
+| 4 | cycle guard: cycle < `last_cycle_id` ของคู่นี้ (ไม่ใช่รอบปิด) | `REJECTED_OLDER_CYCLE` (→ `load_status = SKIPPED_OLDER_CYCLE` สถานะสุดท้าย ไม่นับ fail) |
 | 5 | มี snapshot header ของ cv นั้น / จำนวนแถวจริง = `header.row_count` | `FAILED_NO_SNAPSHOT` / `FAILED_SNAPSHOT_INCOMPLETE` |
 | 6 | DQ: `business_key`/`company_code` NULL หรือ `business_key` ซ้ำ | `FAILED_DQ` |
 | 7 | snapshot ว่าง (0 แถว) | `SKIPPED_EMPTY_SOURCE` (ไม่แตะ target) |
@@ -214,14 +219,14 @@ register_send ─► PENDING ─► APPROVED ─► (scan_unified: load_status =
 
    merge 3 ขั้น (scope ด้วย `source_key` + `company_code` เสมอ): ปิดเวอร์ชันที่ `row_hash` เปลี่ยน (หรือแถวที่เคย DELETED) → insert เวอร์ชันใหม่ของแถวใหม่/ที่เปลี่ยน →
    แถวที่หายจาก snapshot: ปิดของเดิมแล้วเพิ่มแถว `DELETED` (ไม่ลบจริง) · เขียน `ops.source_load_status` + `approval.scan_load_log` (insert/update/delete/nochange)
-   ผล `LOADED`/`SKIPPED_EMPTY_SOURCE` → `load_status` ตามนั้น; ผลอื่น → `FAILED` (นับเป็น fail ของรอบ)
+   ผล `LOADED`/`SKIPPED_EMPTY_SOURCE` → `load_status` ตามนั้น; `REJECTED_OLDER_CYCLE` → `SKIPPED_OLDER_CYCLE` (ไม่นับ fail); ผลอื่น (`NO_CONFIG`, `FAILED_*`) → `FAILED` (นับเป็น fail ของรอบ)
 3. **ปิดบริษัท (closure)**: rule ที่ยัง active และ `closed_from_cycle <= cycle` และยังไม่ `CLOSED` → ทุกแถว ACTIVE เป็น `DELETED` ไม่อ่าน snapshot และข้าม delete threshold → `CLOSED`
    ปิดบริษัทจริง: ตั้ง `closed_from_cycle` (SQL มือ) **ขณะ rule ยัง active** → รันงานปิด → จึงตั้ง `Active=No` ใน List (`send_monthly` ข้ามบริษัทที่ปิดแล้ว)
 4. **snapshot รายเดือน** (`snapshot_unified.snapshot_all`; เฉพาะเมื่อไม่มี merge/closure ล้ม): แต่ละระบบ NON_SAP / SAP
 
 | กรณี | ผล |
 |---|---|
-| guard ต่อคู่ (source, company) ที่ active: ทุกคู่ต้องมีผลสำเร็จของ cycle นี้ (`LOADED`/`CLOSED`/`SKIPPED_EMPTY_SOURCE`) | ไม่ครบ → `SNAPSHOT_BLOCKED` (A = ยังไม่มีผล เช่น ยังไม่กด/ถูก REJECT, B = โหลดไม่สำเร็จ, C = เคย LOADED แต่รอบนี้ว่าง) ข้ามได้ด้วย `--force` |
+| guard ต่อคู่ (source, company) ที่ active: ทุกคู่ต้องมีผลสำเร็จของ cycle นี้ (`LOADED`/`CLOSED`/`SKIPPED_EMPTY_SOURCE`/`REJECTED_OLDER_CYCLE`) | ไม่ครบ → `SNAPSHOT_BLOCKED` (A = ยังไม่มีผล เช่น ยังไม่กด/ถูก REJECT, B = โหลดไม่สำเร็จ, C = เคย LOADED แต่รอบนี้ว่าง) ข้ามได้ด้วย `--force` |
 | ตารางของเดือนนั้นมีอยู่แล้ว | `SNAPSHOT_SKIPPED` ยกเว้น `--overwrite` (สลับแบบ atomic ผ่านตาราง `__tmp`) |
 | ระบบมี rule WIDE + CANONICAL active ปนกัน | `SNAPSHOT_BLOCKED` (mixed layouts) |
 | ระบบไม่มี rule active เลย | ยังถ่ายถ้าตารางปลายทางของระบบนั้นมีแถว `is_active=1` (เช่น ทุกบริษัทปิดหรือ Active = No แล้ว); `SNAPSHOT_NOT_APPLICABLE` เฉพาะ SAP ที่ไม่มีทั้ง rule active และแถว active (ไม่เคยมีข้อมูล SAP) |

@@ -18,14 +18,15 @@
 |---|---|
 | export สำเร็จ | การ์ดมีปุ่ม View ชี้ไปไฟล์จริง |
 | export ล้ม (ยังไม่ตั้งค่า / login ไม่ได้ / SharePoint error) | **ยังส่งการ์ดตามปกติ แต่ไม่มีปุ่ม View** + พิมพ์ `[WARN]` ที่ stderr (ไม่ใส่ลิงก์หลอก) |
-| `--dry-run` | ไม่ export |
+| `--dry-run` | แผนล้วน ไม่ export (พิมพ์แค่ชื่อไฟล์ที่จะ export) |
+| `--no-send` | ไม่ export (ค่าอัตโนมัติ) |
 | `--no-export-view` หรือ `SP_EXPORT_ENABLED=0` | ไม่ export (ไม่มีปุ่ม View) |
-| `--export-view` | บังคับ export แม้เป็น dry-run |
+| `--export-view` | บังคับ export แม้เป็น `--no-send` |
 
 ใช้กับทุกเส้นทางที่ส่งการ์ด (ผ่าน `send_card` ทั้งหมด): ส่งครั้งแรก (`send_monthly`), resend (`expire_and_resend`), `resubmit_card`, manual resend (escalate เลิกใช้ เหลือใช้มือเท่านั้น)
 ไฟล์ของ (source, cycle, company) เดียวกันถูกเขียนทับด้วยข้อมูลของ snapshot `card_version` ล่าสุดเสมอ (ชื่อไฟล์ไม่มี version)
-`--dry-run` ของ `expire_and_resend` / `resubmit_card` เป็นแผนล้วน ไม่เรียก `send_card` จึงไม่ export. `--no-send` เรียก `send_card(dry_run=True)` (clone snapshot + บันทึกการ์ดจริง) จึง **ไม่ export เช่นกัน**
-(ไฟล์เดิมของรอบนั้นยังอยู่ ไม่ถูกเขียนทับ). `run/_manual_resend.py --dry-run` ก็ไม่ export. ถ้า `send_card` ไม่มีผู้รับคนใดส่งสำเร็จ ไฟล์ที่ export ไปแล้วยังค้างอยู่
+`--dry-run` ของ `send_card` / `expire_and_resend` / `resubmit_card` / `_manual_resend.py` เป็นแผนล้วน ไม่ export. `--no-send` เรียก `send_card(dry_run=True)` (clone snapshot + บันทึกการ์ดจริง) จึง **ไม่ export เช่นกัน**
+(ไฟล์เดิมของรอบนั้นยังอยู่ ไม่ถูกเขียนทับ). `run/_manual_resend.py --no-send` ก็ไม่ export. ถ้า `send_card` ไม่มีผู้รับคนใดส่งสำเร็จ ไฟล์ที่ export ไปแล้วยังค้างอยู่
 
 `export_cycle` ไม่เช็กว่ามี snapshot: ถ้าเรียกเดี่ยวโดยที่ cycle นั้นยังไม่มี snapshot จะได้ไฟล์ที่มีแต่หัวตารางและอัปขึ้นไป
 

@@ -24,7 +24,8 @@ $Send   = Join-Path $ProjectRoot "src\send_card.py"
 $Expire = Join-Path $ProjectRoot "src\expire_and_resend.py"
 
 $dry = @()
-if ($DryRun) { $dry = @("--dry-run") }
+# -DryRun ของ demo = ไม่ยิง PA แต่ต้องมีการ์ดจริงให้ขั้น expire ทำงาน จึงใช้ --no-send (ไม่ใช่ --dry-run ที่ดูแผนอย่างเดียว)
+if ($DryRun) { $dry = @("--no-send") }
 
 Write-Host "`n[1/2] ส่งการ์ด v1 (expiry 0 = หมดอายุทันที) ..." -ForegroundColor Cyan
 & py $Send --source-key $SourceKey --routing-value $RoutingValue --cycle $Cycle `

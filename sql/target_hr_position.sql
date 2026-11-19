@@ -27,7 +27,7 @@ IF NOT EXISTS (SELECT 1 FROM sys.check_constraints
     ALTER TABLE [approval].[approval_status]
         ADD CONSTRAINT CK_approval_status_load_status
             CHECK (load_status IS NULL OR load_status IN
-                   ('LOADED','FAILED','SKIPPED_EMPTY_SOURCE','SUPERSEDED'));
+                   ('LOADED','FAILED','SKIPPED_EMPTY_SOURCE','SUPERSEDED','SKIPPED_OLDER_CYCLE'));
 GO
 
 -- =============================================================================

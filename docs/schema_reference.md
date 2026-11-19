@@ -76,7 +76,7 @@ unique index `UX_status_one_card_per_company (cycle_id, source_key, routing_valu
 | `source_system` | NVARCHAR(16) | `NON_SAP` / `SAP` (CHECK) ประทับตอนส่งการ์ด ใช้เลือกตารางปลายทางตอน merge |
 | `status` | NVARCHAR(32) | `PENDING` / `APPROVED` / `REJECTED` / `EXPIRED` (CHECK `CK_approval_status_status`; flow cancel ถูกถอดแล้ว) |
 | `card_version` | INT (>=1) | เวอร์ชันการ์ด resend/resubmit = +1 (การ์ดเก่าตอบแล้วได้ STALE_CARD) |
-| `event_id` | NVARCHAR(128) | event_id ของการ์ดที่ส่งครั้งล่าสุด (ผู้รับคนแรก) ผู้รับแต่ละคนมี event_id ของตัวเองใน payload แต่ตารางนี้เก็บแค่ของคนแรก |
+| `event_id` | NVARCHAR(128) | event_id ของการ์ดที่ส่งครั้งล่าสุด ของ **ผู้รับคนแรกที่ Power Automate รับการ์ดจริง** (ถ้าส่งถึง owner ไม่สำเร็จแต่ถึง admin จะเป็นของ admin; `--no-send` = คนแรกในรายชื่อ) ผู้รับแต่ละคนมี event_id ของตัวเองใน payload แต่ตารางนี้เก็บแค่คนเดียว |
 | `notified_at` | DATETIME2(3) | ส่งการ์ดเมื่อไหร่ |
 | `expires_at` | DATETIME2(3) | การ์ดหมดอายุเมื่อไหร่ (ส่ง + 24 ชม.) |
 | `responded_at` | DATETIME2(3) | เวลาที่ผู้ใช้กด (scan_unified ใช้เป็น cutoff) |
@@ -91,9 +91,10 @@ unique index `UX_status_one_card_per_company (cycle_id, source_key, routing_valu
 | `responder_role` | NVARCHAR(16) | `OWNER` / `ADMIN` ใครกดจริง (CHECK; NULL = ยังไม่มีใครกด) ถูกล้างเป็น NULL ทุกครั้งที่ resend/resubmit (ใครกดเก็บใน `approval_log`) |
 | `waiting` | NVARCHAR(256) | การ์ด PENDING รอใคร: เป็น UPN ของ data owner เสมอ (admin เป็นผู้กดสำรอง) snapshot ตอนส่ง ไม่ตามการแก้ routing_rule ทีหลัง; NULL เมื่อ APPROVED/REJECTED/EXPIRED |
 | `action` | NVARCHAR(16) | เหตุการณ์ล่าสุด (CHECK) ดูตารางด้านล่าง |
+| `sent_to` | NVARCHAR(32) NULL | ผู้รับที่ Power Automate รับการ์ดใบล่าสุดจริง: `OWNER,ADMIN` / `OWNER` / `ADMIN` (CHECK `CK_approval_status_sent_to`; NULL = ไม่ได้ส่ง เช่น `send_card --no-send`). ตั้งตอนส่งครั้งแรกและทุก resend/resubmit (`register_send`). ถ้าถึงเฉพาะ admin แถวยังเป็น `PENDING` แต่ `sent_to='ADMIN'` (`send_card` พิมพ์ `[WARN] การ์ดถึงเฉพาะ ADMIN ไม่ถึง OWNER`) migration: `sql/migrate_status_sent_to_older_cycle.sql` |
 | `updated_at` | DATETIME2(3) | แก้ล่าสุด (default ICT; แอปต้อง set เองตอน UPDATE) |
 | `loaded_at` | DATETIME2(3) | โหลดเข้า target เมื่อไหร่ (scan_unified เขียนเมื่อ `load_status=LOADED`) |
-| `load_status` | NVARCHAR(32) | `LOADED` / `FAILED` / `SKIPPED_EMPTY_SOURCE` / `SUPERSEDED` (CHECK; NULL = ยังไม่ถูก scan) |
+| `load_status` | NVARCHAR(32) | `LOADED` / `FAILED` / `SKIPPED_EMPTY_SOURCE` / `SUPERSEDED` / `SKIPPED_OLDER_CYCLE` (CHECK `CK_approval_status_load_status`; NULL = ยังไม่ถูก scan). `SKIPPED_OLDER_CYCLE` = การ์ด APPROVED ของรอบเก่าที่มารอบใหม่โหลดไปแล้ว (merge `REJECTED_OLDER_CYCLE`) เป็นสถานะสุดท้าย ไม่นับ fail ไม่ถูกหยิบซ้ำ |
 | `company_name` | NVARCHAR(256) | ชื่อบริษัท คัดลอกจาก routing_rule ตอนส่งการ์ด |
 
 Index: `IX_status_pending_expiry (expires_at) WHERE status='PENDING'` (expire_and_resend), `IX_status_loadable (status, responded_at)` (scan_unified)
@@ -188,7 +189,7 @@ Index: `IX_scan_load_log_cycle (cycle_id, finished_at)`, `IX_scan_load_log_run (
 | `LOADED` | merge สำเร็จ | upsert ทั้งแถว |
 | `SKIPPED_EMPTY_SOURCE` | snapshot ว่าง (header.row_count=0) ไม่แตะ target | upsert ทั้งแถว |
 | `CLOSED` | closure: ACTIVE ทั้งบริษัทกลายเป็น DELETED | upsert ทั้งแถว |
-| `REJECTED_OLDER_CYCLE` | cycle < `last_cycle_id` | ไม่เขียน |
+| `REJECTED_OLDER_CYCLE` | cycle < `last_cycle_id` (ตั้ง `approval_status.load_status = SKIPPED_OLDER_CYCLE` ไม่นับ fail) | ไม่เขียน |
 | `NO_CONFIG` | ไม่มี registry/routing_rule ที่ active หรือ snapshot/target ไม่ตรงคอลัมน์ | ไม่เขียน |
 | `FAILED_LOCK` | ขอ applock ไม่ได้ | `last_result` + `last_attempt_at` |
 | `FAILED_NO_SNAPSHOT` | ไม่มี header ของ card_version ที่อนุมัติ | เหมือนข้างบน |
@@ -412,9 +413,9 @@ delete threshold: นับแถว ACTIVE ที่จะถูกมาร์
 closure ใช้ `merge_one(is_closing_run=True)`: ไม่อ่าน snapshot, ข้าม cycle guard และ delete threshold, ผล `CLOSED`
 
 ## scan_unified (วันที่ 1, `src/scan_unified.py --cycle YYYY-MM`)
-1. เลือกการ์ด `APPROVED` ของ cycle ที่ `responded_at` ไม่ NULL และ `< cutoff` (default = ตอนนี้) และ `load_status` ไม่ใช่ `LOADED`/`SUPERSEDED` (ที่เป็น `FAILED` หรือ `SKIPPED_EMPTY_SOURCE` จะถูกหยิบใหม่เมื่อรันซ้ำ)
+1. เลือกการ์ด `APPROVED` ของ cycle ที่ `responded_at` ไม่ NULL และ `< cutoff` (default = ตอนนี้) และ `load_status` ไม่ใช่ `LOADED`/`SUPERSEDED`/`SKIPPED_OLDER_CYCLE` (ที่เป็น `FAILED` หรือ `SKIPPED_EMPTY_SOURCE` จะถูกหยิบใหม่เมื่อรันซ้ำ)
 2. ต่อ (source, company) เลือกใบที่ `responded_at` ล่าสุด (tie-break `card_version`) ใบอื่น -> `SUPERSEDED` (ปกติไม่เกิดเพราะ unique index 1 การ์ด/บริษัท/รอบ)
-3. `merge_one` ต่อใบ แล้วตั้ง `approval_status.load_status`: `LOADED`, `SKIPPED_EMPTY_SOURCE` หรือ `FAILED` (ผลอื่นทั้งหมด รวม `REJECTED_OLDER_CYCLE` และ `NO_CONFIG` ตั้ง `FAILED` และนับว่ามี fail)
+3. `merge_one` ต่อใบ แล้วตั้ง `approval_status.load_status`: `LOADED`, `SKIPPED_EMPTY_SOURCE`, `SKIPPED_OLDER_CYCLE` (จาก `REJECTED_OLDER_CYCLE`: สถานะสุดท้าย ไม่นับ fail ไม่ถูกหยิบซ้ำ) หรือ `FAILED` (ผลอื่นทั้งหมด รวม `NO_CONFIG` และ `FAILED_*` ตั้ง `FAILED` และนับว่ามี fail)
 4. `run_closures`: คู่ที่ rule `active=1`, `closed_from_cycle <= cycle`, และ `last_result` เป็น NULL หรือไม่ใช่ `CLOSED`
 5. ไม่มี fail -> `snapshot_all`; มี fail -> ข้าม snapshot (ผลคืน `SNAPSHOT_SKIPPED_DUE_TO_FAILURE` ไม่เขียน log)
 exit code: 0 ปกติ, 1 มี merge/closure/snapshot fail, 2 snapshot ถูก BLOCKED
@@ -425,7 +426,7 @@ exit code: 0 ปกติ, 1 มี merge/closure/snapshot fail, 2 snapshot ถ�
 2. applock ต่อระบบ+รอบ
 3. ตารางมีอยู่แล้วและไม่ `--overwrite` -> `SNAPSHOT_SKIPPED`
 4. guard ต่อ (source, company) ของ rule ที่ active (ตัดคู่ที่ `closed_from_cycle < cycle` และ `CLOSED` แล้ว): ผล scan ล่าสุดของรอบ
-   - A: ไม่มีผลเลย (หรือผลล่าสุดเป็นค่าอื่นนอกรายการ B/C เช่น `REJECTED_OLDER_CYCLE`)
+   - A: ไม่มีผลเลย (หรือผลล่าสุดเป็นค่าอื่นนอกรายการ B/C; `REJECTED_OLDER_CYCLE` นับว่าครบ ไม่อยู่กลุ่ม A)
    - B: ล่าสุดเป็น `NO_CONFIG` หรือ `FAILED_*`
    - C: ล่าสุดเป็น `SKIPPED_EMPTY_SOURCE` แต่รอบก่อนหน้าล่าสุดเคย `LOADED`
    ไม่ผ่าน -> `SNAPSHOT_BLOCKED` เว้นแต่ `--force` (log `FORCED`) ข้อความกลุ่ม A แสดงสถานะการ์ดของแต่ละคู่ (`PENDING`/`REJECTED`/`EXPIRED`/`APPROVED`/`NO_CARD`) เช่น `SAP_0250/0250(REJECTED)` พร้อมแนะนำ `resubmit_card.py` แล้วรัน scan_unified ซ้ำ (ผล `run_guard()` มีคีย์ `group_a_card`)

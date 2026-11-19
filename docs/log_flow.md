@@ -46,7 +46,7 @@ flowchart TB
     B1 -->|"mark_decision: UPDATE ... WHERE status=PENDING<br/>AND card_version ตรง AND ยังไม่หมดอายุ"| ST
     B1 -->|"claim INSERT PROCESSING -> complete COMPLETED<br/>หรือ ignore IGNORED / fail FAILED"| AL[("approval_log<br/>1 แถว/event_id")]
     D1 -->|"PENDING เลย expires_at: mark_expired -> EXPIRED<br/>ก่อนวันที่ 1 ถัดไป: resend v+1<br/>ตั้งแต่วันที่ 1 ถัดไป: EXPIRED ค้าง (lapse)"| ST
-    C1 -->|"mark load_status = LOADED / SKIPPED_EMPTY_SOURCE / FAILED / SUPERSEDED"| ST
+    C1 -->|"mark load_status = LOADED / SKIPPED_EMPTY_SOURCE / SKIPPED_OLDER_CYCLE / FAILED / SUPERSEDED"| ST
     C1 -->|"INSERT 1 แถว/ครั้ง (ผลสำเร็จและล้ม)"| SL[("scan_load_log<br/>append-only")]
     C2 -->|"INSERT result=CLOSED"| SL
     C3 -->|"INSERT SNAPSHOT / _SKIPPED / _BLOCKED / _FAILED"| SL
@@ -96,6 +96,7 @@ sequenceDiagram
     Note over AL: ซ้ำ -> DUPLICATE_IGNORED (collision -> 400)
     CB->>ST: 7 mark_decision
     Note over ST: ไม่ผ่าน -> ignore() IGNORED + REJECTED_STAMP<br/>(STALE_CARD / NOT_PENDING / EXPIRED)
+    Note over ST: NOT_PENDING แต่แถวเก็บคำตัดสินเดิมของคนเดิมบน cv เดิม<br/>-> complete() + COMPLETED (note: already recorded)
     ST-->>CB: APPLIED
     CB->>AL: 8 complete() -> COMPLETED
     CB-->>PA: COMPLETED
@@ -115,6 +116,7 @@ sequenceDiagram
   - `event_id` เดิมแต่ request/decision/responder ต่าง → error 400 (`event conflict`)
 - **การ์ดถูกส่งให้ owner และ admin พร้อมกัน แต่ละคนมี `event_id` ของตัวเอง** ใครกดก่อนชนะ คนที่กดทีหลังได้ `REJECTED_STAMP` (`NOT_PENDING`) และ `approval_log` เป็น `IGNORED`
 - **stamp เป็น conditional UPDATE:** `WHERE status = 'PENDING' AND card_version = ? AND (expires_at IS NULL OR expires_at > responded_at)` ลำดับตรวจก่อน UPDATE: `STALE_CARD` (version ไม่ตรง) → `NOT_PENDING` → `EXPIRED`
+- **retry ของคำตอบที่บันทึกแล้ว:** ถ้า `mark_decision` ได้ `NOT_PENDING` แต่แถวการ์ดเก็บคำตัดสินนี้ไว้แล้วพอดี (`APPROVED` สำหรับ APPROVE / `REJECTED` สำหรับ REJECT, `card_version` เดียวกัน, `responded_by` เดียวกันไม่สนตัวพิมพ์, `responder_role` เดียวกัน) callback ปิด audit ด้วย `complete()` และตอบ `COMPLETED` พร้อม `"note": "already recorded"` (กรณีรอบก่อน stamp ผ่านแต่ `complete()` ล้ม HTTP 500 แล้ว PA retry) คนอื่น/คำตัดสินอื่น/card_version อื่นยังเป็น `REJECTED_STAMP` + `IGNORED`
 - **`REJECTED_STAMP` ไม่ใช่ COMPLETED:** `audit_store.ignore()` ตั้ง `processing_status = 'IGNORED'` และใส่เหตุผลใน `error_type` (ดู `sql/migrate_approval_log_ignored.sql`) log จึงไม่ดูเหมือนว่าคำตัดสินนั้นถูกใช้
 - stamp พัง (exception) หลัง claim → `fail()` = `FAILED` + ชื่อ exception class ใน `error_type` และตอบ 500 (PA retry ด้วย `event_id` เดิมจะรับช่วงได้)
 - ผลลัพธ์ HTTP 200 ทั้งหมดอยู่ใน `status`: `COMPLETED`, `DUPLICATE_IGNORED`, `UNAUTHORIZED_RESPONDER`, `REJECTED_STAMP`
@@ -143,7 +145,7 @@ sequenceDiagram
 5. **ผลล้มของ merge เห็นได้ 2 ที่:** แถวใน `scan_load_log` (สาเหตุ) และ `ops.source_load_status.last_result` (ผล `FAILED_*` ทำให้ `freshness_flag = FAILING` ทั้ง NON_SAP และ SAP)
 6. **`error_message` / `error_type` ไม่เก็บค่าข้อมูล:** `scan_load_log.error_message` ของ `FAILED_EXCEPTION` เก็บเฉพาะชื่อ exception class กับ SQLSTATE (`src/error_text.py`) และ `approval_log.error_type` เก็บชื่อ class หรือเหตุผล `IGNORED` (ตัดเหลืออักขระ `A-Za-z0-9_.` ไม่เกิน 200 ตัว)
 7. **scheduler เป็นชั้นนอกสุด:** trigger งานทั้งหมดแล้วบันทึกผลระดับ process ลงไฟล์ ไม่เกี่ยวกับ log ข้อมูลใน DB
-8. **`--dry-run` ไม่เท่ากันทุกสคริปต์:** `expire_and_resend` / `resubmit_card` `--dry-run` พิมพ์แผนอย่างเดียว (ไม่เขียน DB) ส่วน `--no-send` เขียน DB แต่ไม่ยิง Power Automate (ใช้ทดสอบ) `send_card --dry-run` ไม่ยิง Power Automate แต่ **เขียน snapshot + แถว PENDING**
+8. **`--dry-run` = แผนล้วน ไม่เขียนอะไร ทุกงาน** (`send_card`, `_manual_resend`, `expire_and_resend`, `resubmit_card` ฯลฯ; ข้อยกเว้นเรื่อง log ของ `scan_unified` ดู `system_overview.md`). `--no-send` เขียน DB แต่ไม่ยิง Power Automate (ใช้ทดสอบ) เช่น `send_card --no-send` **เขียน snapshot + แถว PENDING**
 
 ---
 

@@ -100,4 +100,12 @@ def connect() -> "pyodbc.Connection":
         # "SQL Server" เก่า: ใช้ Encrypt=yes (เข้ารหัสไป Azure) — คีย์ TrustServerCertificate
         # ไม่รองรับใน build เก่าบางตัว จึงไม่ใส่ กัน error
         base += "Encrypt=yes;"
-    return pyodbc.connect(base)
+    conn = pyodbc.connect(base)
+    # pyodbc ใช้ connection pool: connection ที่เคยถูกตั้ง SNAPSHOT (clone_on_send, snapshot รายเดือน)
+    # แล้วปิด จะถูกส่งต่อให้ connect() ครั้งถัดไปทั้งที่ยังเป็น SNAPSHOT (reset ของ pool ไม่คืนค่านี้)
+    # ผลคืออ่านเห็นข้อมูล ณ ตอนเริ่ม transaction เช่น mark_decision ได้ STALE_CARD กับการ์ดที่ถูกต้อง
+    # จึงตั้ง READ COMMITTED (ค่าเริ่มต้นของ DB ที่เปิด RCSI) ทุกครั้ง; ผู้ที่ต้องการ SNAPSHOT ตั้งเองหลังจากนี้
+    conn.autocommit = True
+    conn.cursor().execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+    conn.autocommit = False
+    return conn

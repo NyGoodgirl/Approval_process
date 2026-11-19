@@ -66,13 +66,16 @@ py src\send_monthly.py --cycle 2026-11 --source-key SAP_0250      # จำกั
 - exit code: 0 ส่ง/ข้ามครบ · 1 มีบริษัทล้ม · 2 fatal
 
 ### 3.2 ส่ง 1 บริษัท
+ใช้ได้เฉพาะบริษัทที่ **ยังไม่มีการ์ดของรอบนั้น** ถ้ามีแล้วระบบปฏิเสธก่อนส่ง (ไม่มีการ์ดหลุดถึงผู้รับ) และบอกคำสั่งที่ควรใช้:
+PENDING → รอ `expire_and_resend` หรือ `run\_manual_resend.py` · REJECTED/EXPIRED → `resubmit_card.py` (หัวข้อ 4.1) · APPROVED → จบแล้ว ห้ามส่งทับ
 ```powershell
 py src\send_card.py --source-key SAP_0250 --routing-value 0250 --cycle 2026-11
 py src\send_card.py ... --no-export-view              # ไม่ export Excel (ส่งการ์ดไม่มีปุ่ม View)
 py src\send_card.py ... --expiry-hours 0              # ให้หมดอายุทันที (ทดสอบ resend)
 ```
-> `send_card --dry-run` **ไม่ใช่ read-only**: ข้ามแค่การยิง PA/export แต่ clone snapshot และบันทึกการ์ด `PENDING` จริง
-> ทำให้ `send_monthly` ข้ามบริษัทนั้นของ cycle นั้น ถ้าต้องการดูแผนเฉยๆ ใช้ `send_monthly --dry-run`
+> `send_card --dry-run` (หรือ `DRY_RUN=1`) = **ดูแผนอย่างเดียว** เหมือน --dry-run ของงานอื่น: ไม่ clone snapshot ไม่บันทึกการ์ด ไม่ยิง PA ไม่ export
+> พิมพ์ JSON แผน (`status` = `PLANNED`/`WOULD_FAIL`, ผู้รับ, `rows_in_hr_now`, `columns_match`, ชื่อไฟล์ Excel, `existing_card`, `problems`) exit 0 เมื่อ `PLANNED`, 1 เมื่อ `WOULD_FAIL`
+> ถ้าต้องการสร้างการ์ดจริงโดยไม่ยิง PA (ทดสอบ DB) ใช้ `--no-send`: clone snapshot + บันทึก `PENDING` จริง ทำให้ `send_monthly` ข้ามบริษัทนั้นของ cycle นั้น (ล้างด้วย `scripts\_undo_dry_run_card.py`). สองแฟล็กนี้ใช้พร้อมกันไม่ได้
 
 ไม่มี `--request-id`: ระบบประกอบ `request_id` เป็น `<source_key>:<routing_value>` (1 บริษัท = 1 การ์ดต่อ cycle)
 
@@ -93,8 +96,11 @@ py src\expire_and_resend.py --now 2026-11-26T12:00:00+07:00 --source-key SAP_025
 
 ```
 - การ์ดอายุ 24 ชม.; หมดแล้วส่งใหม่จนถึงก่อนวันที่ 1 ของเดือนถัดจาก cycle หลังจากนั้นค้างเป็น `EXPIRED` ไม่ส่งใหม่
-- การ์ดใบใหม่ส่งถึง owner และ admin พร้อมกันเสมอ จึงไม่มี escalate แล้ว (`src/escalate_to_admin.py` เป็น legacy ไม่อยู่ใน scheduler)
+- การ์ดใบใหม่ส่งถึง owner และ admin พร้อมกันเสมอ จึงไม่มี escalate แล้ว (`src/escalate_to_admin.py` เป็น legacy ไม่อยู่ใน scheduler; รันจริงต้องใส่ `--i-know-this-is-legacy` ไม่งั้นพิมพ์ `REFUSED` และ exit 2, `--dry-run` ใช้ได้ไม่ต้องใส่)
 - ปิด source ที่เลิกใช้โดยไม่ส่งใหม่: `py scripts\expire_pending_of_source.py --source-key X`
+- exit code: **0** ทุกใบสำเร็จ (หรือไม่มีใบให้ทำ, `--dry-run`, ใบที่แพ้ race ไม่นับเป็น error) · **1** มี resend ล้มอย่างน้อย 1 ใบ
+  - ใบที่ล้ม **ค้างเป็น `EXPIRED`** และงานวันถัดไปจะไม่หยิบใบนี้อีก (ไม่ retry อัตโนมัติ)
+  - ใน `errors` ของ JSON สรุปมี `card_left: EXPIRED` และ `fix` เป็นคำสั่ง `resubmit_card` ที่พร้อมรัน แก้สาเหตุก่อน (เช่น rule ปิด, `POWER_AUTOMATE_FLOW_URL` ผิด) แล้วรันคำสั่งนั้น (หัวข้อ 4.1)
 
 ### 4.1 ส่งใหม่หลัง REJECT / EXPIRED (ผู้ดูแลสั่งเอง)
 ```powershell
@@ -218,11 +224,12 @@ powershell -ExecutionPolicy Bypass -File scheduler\register_tasks.ps1
 
 | สคริปต์ | สถานะ |
 |---|---|
-| `send.ps1` (ส่ง args ต่อให้ `send_card.py`), `callback.ps1` (เปิด uvicorn) | ใช้ได้ |
+| `send.ps1` (ส่ง args ต่อให้ `send_card.py`; `-DryRun` = `--dry-run` แผนล้วน, `-NoSend` = `--no-send`), `callback.ps1` (เปิด uvicorn) | ใช้ได้ |
 | `unified.ps1` (`unified_load.py`), `retention.ps1` | ใช้ได้ |
 | `scanlog.ps1`, `show-log.ps1`, `status.ps1` | ใช้ได้บางส่วน: บางตัวอ่าน `hr_position_target` / ตั้งต้นจาก `DEMO_`/`HR_POSITION` ให้ใช้ SQL หัวข้อ 8 แทน |
 | `scan.ps1`, `snapshot.ps1` | **legacy** (`scan_load.py` / `snapshot.py` → `hr_position_target`) ไม่ใช่เส้นทางจริง |
-| `demo.ps1`, `demo-merge.ps1`, `demo-unified.ps1`, `_manual_resend.py` | **ใช้ไม่ได้/legacy**: อ้าง source `HR_POSITION` หรือ `DEMO_*` แบบ 7 คอลัมน์ (`HR_POSITION` ถูกเลิกใช้แล้ว) |
+| `_manual_resend.py` | ใช้ได้: ส่งการ์ด PENDING ใบใหม่ (`card_version+1`) เมื่อผู้รับไม่ได้รับการ์ด `py run\_manual_resend.py --cycle 2026-11 --request SAP_0250:0250 [--dry-run | --no-send]` (`--dry-run` = ดูแผนว่าจะ bump เป็น cv+1 ไม่เขียนอะไร; `--no-send` = bump + บันทึกการ์ดใหม่แต่ไม่ยิง PA) (ตัวอย่าง `HR_POSITION` ใน docstring ใช้ไม่ได้) |
+| `demo.ps1`, `demo-merge.ps1`, `demo-unified.ps1` | **ใช้ไม่ได้/legacy**: อ้าง source `HR_POSITION` หรือ `DEMO_*` แบบ 7 คอลัมน์ (`HR_POSITION` ถูกเลิกใช้แล้ว) |
 
 ลำดับทดสอบ และสคริปต์ที่ยังใช้ได้/ใช้ไม่ได้ทั้งหมด: `sandbox/TEST_LADDER.md`
 
@@ -247,15 +254,16 @@ py sandbox\_verify_excel_export.py                     # Excel (19 checks; ต�
 |---|---|
 | แถวใน List ขึ้น `ไม่พบข้อมูลของบริษัท ... ใน hr` | ยังไม่มีข้อมูล/view ของบริษัทใน `hr`, พิมพ์รหัสผิด หรือเลือก System ผิด รอทีม data แล้ว sync ใหม่ |
 | `Data Owner และ Admin ต้องเป็นคนละคน` | owner กับ admin เป็นอีเมลเดียวกัน (เทียบแบบไม่สนตัวพิมพ์) |
+| `send_card` แจ้ง `มีการ์ดของ ... อยู่แล้ว ... ไม่เขียนทับ` | มีการ์ดของรอบนั้นแล้ว ทำตามคำแนะนำในข้อความ (`resubmit_card.py` สำหรับ REJECTED/EXPIRED) |
 | `send_card` แจ้ง `ไม่พบ config` | บริษัทไม่มี `routing_rule` ที่ active หรือ source ไม่ active: ตรวจ List → sync |
-| `send_monthly` ข้าม `ส่งการ์ดรอบนี้ไปแล้ว` ทั้งที่ยังไม่ได้ส่งจริง | เคยรัน `send_card --dry-run` ซึ่งบันทึก PENDING ไว้ (ใบนั้นหมดอายุแล้ว `expire_and_resend` จะส่งใบใหม่ให้) |
+| `send_monthly` ข้าม `ส่งการ์ดรอบนี้ไปแล้ว` ทั้งที่ยังไม่ได้ส่งจริง | เคยรัน `send_card --no-send` (หรือ `send_card --dry-run` ก่อนการแก้ที่ทำให้เป็นแผนล้วน) ซึ่งบันทึก PENDING ไว้ (ล้างด้วย `scripts\_undo_dry_run_card.py` หรือรอใบนั้นหมดอายุแล้ว `expire_and_resend` จะส่งใบใหม่ให้) |
 | การ์ดไม่เข้า | `POWER_AUTOMATE_FLOW_URL` ผิด/flow ปิดอยู่; ดู `[WARN] ส่งการ์ดถึง ... ไม่สำเร็จ` ใน output; ผู้รับนอก tenant ต้องให้ flow รองรับ |
 | ไม่มีปุ่ม View records | export Excel ล้ม (ดู `[WARN] export SharePoint ไม่สำเร็จ`) ตรวจ `SP_*` และสิทธิ์ Graph (`docs/sharepoint_export_setup.md`) |
 | callback ตอบ `UNAUTHORIZED_RESPONDER` | ผู้กดไม่ใช่ owner/admin ใน `routing_rule` ปัจจุบัน (เปลี่ยน owner ใน List หลังส่งการ์ดทำให้เจ้าของเดิมกดไม่ได้) หรือ rule ไม่มี object id และไม่ได้เปิด UPN fallback |
-| callback ตอบ `REJECTED_STAMP` | `NOT_PENDING` มีคนตัดสินแล้ว/หมดอายุแล้ว · `STALE_CARD` กดการ์ดใบเก่า (หลัง resend/resubmit) · `EXPIRED` เลยเวลา |
+| callback ตอบ `REJECTED_STAMP` | `NOT_PENDING` มีคนตัดสินแล้ว/หมดอายุแล้ว (ถ้าเป็นคนเดิม คำตัดสินเดิม และ card_version เดิมที่ถูกบันทึกไว้แล้ว callback ตอบ `COMPLETED` `note=already recorded` แทน) · `STALE_CARD` กดการ์ดใบเก่า (หลัง resend/resubmit) · `EXPIRED` เลยเวลา |
 | `scan_unified` ผล `FAILED_NO_SNAPSHOT` / `FAILED_SNAPSHOT_INCOMPLETE` | การ์ดนี้ไม่มีภาพตอนส่ง/ภาพไม่ครบ ไม่มีทางกู้จากภาพเดิม การ์ดเป็น APPROVED จึงใช้ `resubmit_card.py` ไม่ได้ ต้องแก้ด้วยมือ (ดู `docs/unified_operations_guide.md`) |
 | `FAILED_DELETE_THRESHOLD` | ข้อมูลหายเกินเกณฑ์ (มากกว่า 10 แถว **และ** เกิน 20%) ตรวจว่า `hr` ส่งข้อมูลครบจริงก่อน ไม่ใช่เร่งข้ามเกณฑ์ |
-| `REJECTED_OLDER_CYCLE` | มีรอบใหม่กว่าโหลดไปแล้ว (cycle guard) การ์ดรอบเก่าไม่เข้า |
+| `REJECTED_OLDER_CYCLE` | มีรอบใหม่กว่าโหลดไปแล้ว (cycle guard) การ์ดรอบเก่าไม่เข้า — เป็นสถานะสุดท้าย: `load_status = SKIPPED_OLDER_CYCLE` ไม่นับ fail ไม่บล็อก snapshot ไม่ถูกหยิบซ้ำ ไม่ต้องทำอะไร เว้นแต่ข้อมูลรอบเก่านั้นต้องถูกโหลดจริง |
 | `SNAPSHOT_BLOCKED` (exit 2) | มีบริษัท active ที่ยังไม่ครบ ดูรายชื่อกลุ่ม A/B/C; กลุ่ม A แสดงสถานะการ์ดในวงเล็บ: `REJECTED`/`EXPIRED` = ส่งใหม่ด้วย `resubmit_card.py` (หัวข้อ 4.1) แล้วรัน `scan_unified` รอบเดิมซ้ำ, `PENDING`/`NO_CARD` = รอ owner; หรือยืนยันข้ามด้วย `--force` |
 | `SNAPSHOT_SKIPPED ... มีอยู่แล้ว` | ตารางรายเดือนมีอยู่แล้ว (กันทับภาพสิ้นเดือน) ใช้ `--overwrite` เมื่อมั่นใจ |
 | งานรายเดือนไม่ merge อะไรเลย | cycle ผิดเดือน: `scan_unified --cycle` ต้องเป็นเดือนที่ส่งการ์ด ตรวจ `approval_status.cycle_id` |

@@ -69,22 +69,24 @@ Task ที่เลิกใช้: `ApprovalEscalateAdminDaily` (Flow 4) แ�
 3. ยอดบนการ์ด (`record_count`) = `row_count` ของ snapshot (WIDE ไม่มี breakdown ตามสถานะ)
 4. export Excel จาก snapshot ขึ้น SharePoint (ดู `docs/sharepoint_export_setup.md`) — ล้มเหลว = `[WARN]` ส่งการ์ดต่อโดยไม่มีปุ่ม View
 5. ผู้รับ: **owner เสมอ + admin ถ้ามีใน `routing_rule`** ส่งพร้อมกัน แยก 1 payload = 1 ผู้รับ **คนละ `event_id`** (ใครกดก่อนชนะ)
-6. ยิง Power Automate ทีละผู้รับ — ผู้รับคนใดล้มจะ `[WARN]` แต่คนอื่นยังส่ง; **ถ้าไม่มีใครส่งสำเร็จ** → raise และ **ไม่บันทึก PENDING**
+6. ยิง Power Automate ทีละผู้รับ — ผู้รับคนใดล้มจะ `[WARN]` แต่คนอื่นยังส่ง (ถ้าการ์ดถึงเฉพาะ ADMIN พิมพ์ `[WARN] การ์ดถึงเฉพาะ ADMIN ไม่ถึง OWNER` และแถวยังเป็น `PENDING`); **ถ้าไม่มีใครส่งสำเร็จ** → raise และ **ไม่บันทึก PENDING**
    (snapshot ที่ clone ไปแล้วและไฟล์ Excel ที่ export แล้วยังค้างอยู่; รอบถัดไปของ `send_monthly` เรียก `send_card` อีกครั้ง
    ได้ `ALREADY_EXISTS` กับ snapshot เดิม ไม่ถ่ายภาพใหม่). ถ้าส่งสำเร็จแต่ `register_send` ล้ม พิมพ์ `[CRITICAL]` (การ์ดถึงผู้รับแล้วแต่ไม่มีแถว PENDING)
 7. `register_send` — INSERT แถว `PENDING` (`card_version`, `expires_at` = ตอนนี้ + `expiry_hours` (default 24), `action=SENT`,
-   `waiting` = UPN ของ owner). เรียกซ้ำกับแถวเดิม (resend/resubmit) = UPDATE: `card_version`/`event_id`/`expires_at` ใหม่, `resend_count`+1,
+   `waiting` = UPN ของ owner, `event_id` = ของ **ผู้รับคนแรกที่ PA รับการ์ดจริง** (`--no-send` = คนแรกในรายชื่อ), `sent_to` = บทบาทที่ PA รับจริง `OWNER,ADMIN` / `OWNER` / `ADMIN`; NULL = ไม่ได้ส่ง เช่น `--no-send`). เรียกซ้ำกับแถวเดิม (resend/resubmit) = UPDATE: `card_version`/`event_id`/`sent_to`/`expires_at` ใหม่, `resend_count`+1,
    ล้าง `responded_at`/`responded_by`/`responder_role`/`load_status`/`loaded_at`, `action=RESEND`, ล้าง `escalated_at`
    (`responder_role` ถูกล้างทุกครั้งที่ resend/resubmit แล้ว การ์ด PENDING ใหม่จึงไม่แสดง role ของผู้กดรอบก่อน; ใครกดเก็บไว้ใน `approval_log`)
 
 | flag | พฤติกรรม |
 |---|---|
-| `--dry-run` / env `DRY_RUN=1` | **ข้ามเฉพาะการยิง Power Automate (และไม่ export)** แต่ **ยัง clone snapshot และบันทึก PENDING จริง** + พิมพ์ `[WARN]`. `send_monthly` จะข้ามบริษัทนั้นของรอบนี้ต่อไป. ล้างด้วย `scripts/_undo_dry_run_card.py <source> <company> <cycle> [--yes]` |
+| `--dry-run` / env `DRY_RUN=1` | **plan only** (`plan_send()`): ไม่ clone snapshot ไม่บันทึกการ์ด ไม่ยิง Power Automate ไม่ export. พิมพ์ JSON: `status` (`PLANNED`/`WOULD_FAIL`), ผู้รับ (owner + admin), `source_system`, `target_table`, `source_view`, `rows_in_hr_now` (COUNT จาก view ตอนนี้; ส่งจริงจะ clone อีกครั้ง), `columns_match` (เช็คเดียวกับ `clone_on_send` เพื่อเห็น column ใน `hr` เปลี่ยนก่อนวันที่ 25), `excel_file`, `existing_card` (ถ้ามีการ์ดของรอบนั้นแล้ว = ส่งจริงจะถูกปฏิเสธ พร้อม hint เดิม), `problems`. exit 0 เมื่อ `PLANNED`, 1 เมื่อ `WOULD_FAIL` |
+| `--no-send` | ทดสอบ: **ข้ามเฉพาะการยิง Power Automate (และไม่ export)** แต่ **ยัง clone snapshot และบันทึก PENDING จริง** (`sent_to` = NULL) + พิมพ์ `[WARN]`. `send_monthly` จะข้ามบริษัทนั้นของรอบนี้ต่อไป. ล้างด้วย `scripts/_undo_dry_run_card.py <source> <company> <cycle> [--yes]` หรือรอ `expire_and_resend`. ใช้คู่กับ `--dry-run` ไม่ได้. ฟังก์ชัน `send_card(dry_run=True)` ยังมีความหมายเท่ากับ `--no-send` |
 | `--export-view` / `--no-export-view` / `SP_EXPORT_ENABLED=0` | บังคับ / ปิด export |
-| `--card-version N`, `--expiry-hours H`, `--escalate-to-admin` | ใช้โดย job resend/resubmit (ปกติไม่ตั้งมือ; `--escalate-to-admin` เป็นของ legacy escalate) |
+| `--card-version N`, `--expiry-hours H` | ใช้โดย job resend/resubmit (ปกติไม่ตั้งมือ). ไม่มี flag `--escalate-to-admin` แล้ว (ลบออก: การ์ดเฉพาะ admin ทำให้การ์ด owner เป็น `STALE_CARD`); พารามิเตอร์ฟังก์ชัน `escalate_to_admin` ยังอยู่ ใช้เฉพาะ `escalate_to_admin.py` (legacy) |
 
-⚠️ `send_card` เรียกตรงๆ **ไม่เช็กว่ามีการ์ดของ (cycle, company) อยู่แล้วหรือไม่** (เช็กอยู่ที่ `send_monthly` เท่านั้น): ถ้ามีแถวอยู่แล้ว `register_send` จะ UPDATE ทับแถวเดิมโดยไม่มี guard
-(เหมือน resend) → ใช้ตรงๆ เฉพาะ (cycle, company) ที่ยังไม่มีการ์ด; การส่งซ้ำที่ถูกต้องผ่าน flow 3, 4, 7
+`send_card` ที่เรียกโดยไม่บอกสถานะเดิม (ส่งครั้งแรก เช่น `send_monthly` หรือ `send_card.py` จากคำสั่ง) **ปฏิเสธถ้ามีการ์ดของ (cycle, company) อยู่แล้ว**
+ก่อน clone/export/ยิง Power Automate (ไม่มีการ์ดหลุดถึงผู้รับ) พร้อมบอกว่าควรใช้อะไร: PENDING → รอ `expire_and_resend` / `run/_manual_resend.py`, REJECTED/EXPIRED → `src/resubmit_card.py`, APPROVED → จบแล้ว ห้ามส่งทับ. `register_send` ก็ปฏิเสธซ้อน (`CardExistsError`).
+ผู้ที่ส่งซ้ำได้ต้องส่ง `expected_card_version` + `expected_status` (สถานะเดิมที่คาดไว้): `expire_and_resend` (EXPIRED), `resubmit_card` (REJECTED/EXPIRED), `run/_manual_resend.py` (PENDING หลัง bump) — เขียนทับเฉพาะเมื่อแถวยังอยู่สถานะนั้น ไม่งั้น `RaceLostError`
 
 **รัน:** `py src/send_card.py --source-key SAP_0740 --routing-value 0740 --cycle 2026-11` · ทั้งรอบ: `py src/send_monthly.py [--cycle 2026-11] [--dry-run]`
 
@@ -105,7 +107,7 @@ Task ที่เลิกใช้: `ApprovalEscalateAdminDaily` (Flow 4) แ�
 | 4 | `routing_rule` ที่ **active** ของ scope นั้น | ไม่พบ → `UNAUTHORIZED_RESPONDER` reason `NO_ROUTING_CONFIG` |
 | 5 | ผู้กดเป็น owner หรือ admin: ถ้า config มี object id ต้องส่ง `responder_object_id` ตรง (UPN ตรงอย่างเดียวไม่ผ่าน); ถ้า config ไม่มี object id เทียบ UPN ได้เฉพาะเมื่อ `CALLBACK_ALLOW_UPN_FALLBACK=1` (log warning ทุกครั้ง) | ไม่ตรง → `UNAUTHORIZED_RESPONDER` reason `NOT_OWNER_OR_ADMIN` |
 | 6 | `approval_log.claim(event_id)` (PK `event_id`) | ดูตารางด้านล่าง |
-| 7 | `mark_decision` — UPDATE แบบ atomic เฉพาะ `status=PENDING` + `card_version` ตรง + `expires_at > responded_at` | `REJECTED_STAMP` |
+| 7 | `mark_decision` — UPDATE แบบ atomic เฉพาะ `status=PENDING` + `card_version` ตรง + `expires_at > responded_at` | `REJECTED_STAMP` (ยกเว้น `NOT_PENDING` ที่แถวเก็บคำตัดสินเดียวกันของคนเดียวกันอยู่แล้ว → `COMPLETED` `note=already recorded`) |
 | 8 | `complete()` | exception → mark FAILED + HTTP 500 |
 
 `responded_at` = **เวลาของ server ตอนรับ** (ไม่ใช้เวลาจาก payload). ผู้กด `OWNER` → `responder_role=OWNER`;
@@ -130,13 +132,14 @@ Task ที่เลิกใช้: `ApprovalEscalateAdminDaily` (Flow 4) แ�
 | `COMPLETED` | `mark_decision` = `APPLIED` | `APPROVED`/`REJECTED`, `responded_by/at`, `responder_role`, `action=RESPONDED`, `waiting=NULL` | `COMPLETED` |
 | `DUPLICATE_IGNORED` | claim ไม่ผ่านตามตารางบน | ไม่เปลี่ยน | ไม่เพิ่มแถว |
 | `UNAUTHORIZED_RESPONDER` (`UNKNOWN_REQUEST` / `NO_ROUTING_CONFIG` / `NOT_OWNER_OR_ADMIN`) | ขั้น 3-5 | ไม่เปลี่ยน | **ไม่มีแถว** (ปฏิเสธก่อน claim; มีแต่ log warning ไม่ใส่อีเมลผู้กด) |
-| `REJECTED_STAMP` (`reason` = `NOT_PENDING` / `STALE_CARD` / `EXPIRED`) | ขั้น 7 | ไม่เปลี่ยน | **`IGNORED`** โดยเก็บ reason ใน `error_type` |
+| `COMPLETED` + `"note": "already recorded"` | ขั้น 7 ได้ `NOT_PENDING` แต่แถวการ์ดเก็บคำตัดสินนี้อยู่แล้วพอดี (`APPROVED` สำหรับ APPROVE / `REJECTED` สำหรับ REJECT), `card_version` เดียวกัน, `responded_by` เดียวกัน (ไม่สนตัวพิมพ์), `responder_role` เดียวกัน — กรณีรอบก่อน stamp ผ่านแต่ `complete()` ล้ม (HTTP 500) แล้ว PA retry | ไม่เปลี่ยน (ถูกบันทึกไว้แล้ว) | ปิดแถวเป็น `COMPLETED` |
+| `REJECTED_STAMP` (`reason` = `NOT_PENDING` / `STALE_CARD` / `EXPIRED`) | ขั้น 7 (รวมคนอื่น/คำตัดสินอื่น/card_version อื่นที่กดทีหลัง) | ไม่เปลี่ยน | **`IGNORED`** โดยเก็บ reason ใน `error_type` |
 
 `mark_decision` ตรวจตามลำดับ: ไม่พบแถวหรือ `card_version` ไม่ใช่ใบล่าสุด → `STALE_CARD`; status ไม่ใช่ PENDING → `NOT_PENDING`;
 `responded_at >= expires_at` → `EXPIRED` (การ์ดเลย `expires_at` แต่ job ยังไม่ sweep ก็ถูกปฏิเสธ). ค่า `processing_status`: `PROCESSING`, `COMPLETED`, `FAILED`, `IGNORED`
 (ดู `sql/migrate_approval_log_ignored.sql`). สถานะ `approval_status.status`: `PENDING`, `APPROVED`, `REJECTED`, `EXPIRED` (ไม่มี cancel)
 
-คนที่กดทีหลังเมื่ออีกคนตัดสินแล้ว → `REJECTED_STAMP`/`NOT_PENDING` (log `IGNORED`). การ์ดรุ่นเก่าหลัง resend/resubmit → `REJECTED_STAMP`/`STALE_CARD`
+คนที่กดทีหลังเมื่ออีกคนตัดสินแล้ว → `REJECTED_STAMP`/`NOT_PENDING` (log `IGNORED`); คนเดิมที่ PA ส่งซ้ำหลังคำตัดสินถูกบันทึกแล้ว → `COMPLETED` (`already recorded`). การ์ดรุ่นเก่าหลัง resend/resubmit → `REJECTED_STAMP`/`STALE_CARD`
 
 **รัน:** `run/callback.ps1` (Windows) หรือ `uvicorn callback_app:app --app-dir src --host 0.0.0.0 --port 8080`; ต้อง expose ให้ Power Automate เรียกได้ (ดู `docs/callback_tunnel_setup.md`)
 
@@ -153,7 +156,9 @@ Task ที่เลิกใช้: `ApprovalEscalateAdminDaily` (Flow 4) แ�
    - cycle ที่ไม่ใช่ `YYYY-MM` → ไม่ lapse (resend)
 4. ก่อนเส้นตัด → `send_card(card_version+1)` ผ่านเส้นทางเดียวกับส่งครั้งแรก (clone snapshot ใหม่ของ cv ใหม่, export ทับไฟล์เดิม, ส่ง owner + admin คนละ `event_id`) โดยมี guard `expected_card_version` + `expected_status=EXPIRED`
    → ถ้าแถวถูกเปลี่ยนแทรก = `RaceLostError` นับ `skipped_race`
-5. resend ล้ม (config ผิด, rule ถูกปิด, PA ล้ม ฯลฯ): บันทึก `errors` แล้วไปใบถัดไป — **แถวค้าง `EXPIRED`** และรอบวันถัดไปจะไม่หยิบอีก (ไม่ใช่ PENDING) ต้องจัดการเอง
+5. resend ล้ม (config ผิด, rule ถูกปิด, PA ล้ม ฯลฯ): บันทึก `errors` แล้วไปใบถัดไป — **แถวค้าง `EXPIRED`** และรอบวันถัดไปจะไม่หยิบอีก (ไม่ใช่ PENDING, ไม่ retry อัตโนมัติ) ต้องจัดการเอง:
+   แต่ละรายการใน `errors` มี `card_left: "EXPIRED"` และ `fix` = `py src/resubmit_card.py --source-key K --routing-value C --cycle Y` แก้สาเหตุก่อนแล้วรันคำสั่งนั้น
+   **exit code:** 0 ไม่มี error (`skipped_race` ไม่นับ) · 1 มี resend ล้มอย่างน้อย 1 ใบ (`run_daily_expire.ps1` พิมพ์ `Write-Warning`)
 
 | flag | พฤติกรรม |
 |---|---|
@@ -170,7 +175,8 @@ Task ที่เลิกใช้: `ApprovalEscalateAdminDaily` (Flow 4) แ�
 **สถานะ:** ไม่มี task ตั้งเวลาแล้ว (`register_tasks.ps1` ถอน `ApprovalEscalateAdminDaily` ถ้ามี). `src/escalate_to_admin.py` และ `scheduler/run_daily_escalate.ps1` เก็บไว้ใช้มือเท่านั้น.
 **เหตุผล:** การ์ดทุกใบ (ใบแรกวันที่ 25 และทุกใบที่ `expire_and_resend` ส่งซ้ำรายวัน) ส่งถึง owner และ admin พร้อมกันอยู่แล้ว. ส่วน escalate ส่ง `card_version`+1 ให้ admin คนเดียว ทำให้การ์ดใบเดิมของ owner เป็น `STALE_CARD`.
 คอลัมน์ `approval_status.escalated_at` ยังอยู่ใน schema แต่ไม่มี job ตั้งเวลาเขียนแล้ว.
-พฤติกรรมเดิมถ้ารันมือ: `py src/escalate_to_admin.py [--dry-run | --no-send] [--now ISO] [--lead-days N] [--force] [--source-key S]` ทำเฉพาะในหน้าต่างเวลา (วันสุดท้ายของเดือนเมื่อ `ESCALATE_LEAD_DAYS=1`; `--force` ข้าม) กับ `PENDING` ที่ `escalated_at IS NULL` และมี `admin_upn`:
+**ต้องใส่ `--i-know-this-is-legacy` ถึงจะทำงานจริง** ไม่งั้นพิมพ์ `REFUSED` และ exit 2 (`--dry-run` ใช้ได้โดยไม่ต้องใส่ flag). `scheduler/run_daily_escalate.ps1` จึงถูกปฏิเสธเช่นกัน ยกเว้นรันด้วย `-DryRun`.
+พฤติกรรมเดิมถ้ารันมือ: `py src/escalate_to_admin.py --i-know-this-is-legacy [--dry-run | --no-send] [--now ISO] [--lead-days N] [--force] [--source-key S]` ทำเฉพาะในหน้าต่างเวลา (วันสุดท้ายของเดือนเมื่อ `ESCALATE_LEAD_DAYS=1`; `--force` ข้าม) กับ `PENDING` ที่ `escalated_at IS NULL` และมี `admin_upn`:
 `mark_escalated` แล้ว `send_card(card_version+1, escalate_to_admin=True)` ผู้รับ = admin คนเดียว (guard `expected_status`/`expected_card_version` ถ้า owner กดแทรก → `skipped_race`). `--dry-run` = plan only, `--no-send` = ทำ DB ไม่ยิง Power Automate.
 ---
 
@@ -180,22 +186,22 @@ Task ที่เลิกใช้: `ApprovalEscalateAdminDaily` (Flow 4) แ�
 (wrapper `scheduler/run_monthly_unified.ps1` ถ้าไม่ส่ง `-Cycle` ใช้ **เดือนก่อนหน้า** ของเครื่อง เช่น รันวันที่ 2026-12-01 ได้ `2026-11` ดู `scheduler/README.md`)
 
 ขั้นตอน:
-1. `_list_loadable` — การ์ดของ cycle ที่ `status='APPROVED'`, `responded_at < cutoff` (default = ตอนนี้), `load_status` ไม่ใช่ `LOADED`/`SUPERSEDED`
+1. `_list_loadable` — การ์ดของ cycle ที่ `status='APPROVED'`, `responded_at < cutoff` (default = ตอนนี้), `load_status` ไม่ใช่ `LOADED`/`SUPERSEDED`/`SKIPPED_OLDER_CYCLE`
    ต่อ (source_key, company) เลือกใบ `responded_at` ล่าสุด (เท่ากันใช้ `card_version` สูงกว่า) ใบที่เหลือ → `SUPERSEDED`
    (safety net: unique index ปกติกันการ์ดซ้ำที่ต้นทางแล้ว). การ์ด REJECTED/EXPIRED ไม่ถูกหยิบ
 2. `merge_one` ต่อใบ — อ่านจาก **snapshot ของ `card_version` ที่ถูก APPROVE** ไม่ใช่ `hr` สด: guard → 3 ขั้น SCD2 (รายละเอียดใน `docs/design_scan_load.md`)
-3. ตั้ง `approval_status.load_status` ตามผล: `LOADED` → `LOADED`, `SKIPPED_EMPTY_SOURCE` → `SKIPPED_EMPTY_SOURCE`, ผลอื่นทุกค่า (`FAILED_*`, `NO_CONFIG`, `REJECTED_OLDER_CYCLE`) → `FAILED`
-   (ใบ `FAILED`/`SKIPPED_EMPTY_SOURCE` ถูกหยิบใหม่ได้เมื่อรันซ้ำ; `LOADED`/`SUPERSEDED` ไม่)
+3. ตั้ง `approval_status.load_status` ตามผล: `LOADED` → `LOADED`, `SKIPPED_EMPTY_SOURCE` → `SKIPPED_EMPTY_SOURCE`, `REJECTED_OLDER_CYCLE` → `SKIPPED_OLDER_CYCLE` (สถานะสุดท้าย ไม่ใช่ fail), ผลอื่นทุกค่า (`FAILED_*`, `NO_CONFIG`) → `FAILED`
+   (ใบ `FAILED`/`SKIPPED_EMPTY_SOURCE` ถูกหยิบใหม่ได้เมื่อรันซ้ำ; `LOADED`/`SUPERSEDED`/`SKIPPED_OLDER_CYCLE` ไม่)
 4. `run_closures` — rule ที่ยัง active และ `closed_from_cycle <= cycle` และยังไม่ `CLOSED` → ทุกแถว ACTIVE เป็น DELETED (ข้าม delete threshold) ผล `CLOSED`
 5. monthly snapshot ต่อระบบ (`snapshot_unified.snapshot_all`) — ทำเมื่อไม่ `--dry-run`, ไม่ `--no-snapshot` และ **ไม่มี fail** จากข้อ 2-4
-   (มี fail → ข้าม snapshot ทั้งหมด `SNAPSHOT_SKIPPED_DUE_TO_FAILURE` ไม่เขียน `scan_load_log` และ exit 1). นับเป็น fail: ผล merge ใดก็ตามที่ไม่ใช่ `LOADED`/`SKIPPED_EMPTY_SOURCE`
-   (รวม `NO_CONFIG`, `REJECTED_OLDER_CYCLE`), และผล closure ที่ขึ้นต้น `FAILED`. NON_SAP ถูกทำเสมอ; SAP ทำเมื่อมี rule SAP active หรือ `dbo.sap_target` ยังมีแถว `is_active=1` (เช่นทุกบริษัท SAP ปิดแล้ว) ไม่งั้น (ไม่เคยมีข้อมูล SAP) `SNAPSHOT_NOT_APPLICABLE`.
+   (มี fail → ข้าม snapshot ทั้งหมด `SNAPSHOT_SKIPPED_DUE_TO_FAILURE` ไม่เขียน `scan_load_log` และ exit 1). นับเป็น fail: ผล merge ใดก็ตามที่ไม่ใช่ `LOADED`/`SKIPPED_EMPTY_SOURCE`/`REJECTED_OLDER_CYCLE`
+   (รวม `NO_CONFIG`, `FAILED_*`), และผล closure ที่ขึ้นต้น `FAILED`. NON_SAP ถูกทำเสมอ; SAP ทำเมื่อมี rule SAP active หรือ `dbo.sap_target` ยังมีแถว `is_active=1` (เช่นทุกบริษัท SAP ปิดแล้ว) ไม่งั้น (ไม่เคยมีข้อมูล SAP) `SNAPSHOT_NOT_APPLICABLE`.
    guard ความครบ (กลุ่ม A/B/C) และกฎ `BLOCKED` ดู `docs/design_scan_load.md` §7. บริษัทที่การ์ด `REJECTED`/`EXPIRED`/ยัง `PENDING` ไม่ถูกโหลดและไม่มีผล scan → snapshot ของระบบนั้น `BLOCKED` (exit 2) ข้อความ BLOCKED แสดงสถานะการ์ดของทุกคู่กลุ่ม A เช่น `[A] ไม่มีผล scan (สถานะการ์ดในวงเล็บ): SAP_0250/0250(REJECTED)` พร้อมแนะนำ `src/resubmit_card.py` แล้วรัน scan_unified ซ้ำ หรือ `--force`
 
 | ผล `merge_one` / closure | ความหมาย |
 |---|---|
 | `LOADED` / `CLOSED` / `SKIPPED_EMPTY_SOURCE` | สำเร็จ / ปิดบริษัท / snapshot ว่าง ไม่แตะ target |
-| `REJECTED_OLDER_CYCLE` | cycle < `last_cycle_id` ใน `ops.source_load_status` |
+| `REJECTED_OLDER_CYCLE` | cycle < `last_cycle_id` ใน `ops.source_load_status` → `load_status = SKIPPED_OLDER_CYCLE` (สถานะสุดท้าย ไม่นับ fail, snapshot รายเดือนยังถ่าย, ไม่แตะ `ops.source_load_status`) |
 | `NO_CONFIG` | source ไม่ active, ไม่มี rule active, หรือตาราง snapshot/target ไม่ตรงกัน |
 | `FAILED_LOCK`, `FAILED_NO_SNAPSHOT`, `FAILED_SNAPSHOT_INCOMPLETE`, `FAILED_DQ`, `FAILED_DELETE_THRESHOLD`, `FAILED_EXCEPTION` | ล้มโดยไม่แตะ target (rollback) |
 
@@ -216,7 +222,7 @@ Task ที่เลิกใช้: `ApprovalEscalateAdminDaily` (Flow 4) แ�
 2. ลบเป็นก้อน (`DELETE TOP (batch)` default 5000, แต่ละก้อน commit): `scan_load_log` (`finished_at`), `approval_log` (`received_at`)
 3. snapshot ตอนส่งการ์ด: เลือก `approval_snapshot_header` ที่ `captured_at < cutoff` **และ** คำขอจบ lifecycle
    (`approval_status.status` เป็น `REJECTED`/`EXPIRED` หรือ `APPROVED` + `load_status='LOADED'`) แล้วลบแถวใน `approval_snapshot` (7 คอลัมน์) และ
-   `approval_snapshot_<non_sap|sap>` ก่อน ค่อยลบ header (FK). การ์ด `PENDING` และ `APPROVED` ที่ยังไม่ `LOADED` ไม่ถูกลบ
+   `approval_snapshot_<non_sap|sap>` ก่อน ค่อยลบ header (FK). การ์ด `PENDING` และ `APPROVED` ที่ยังไม่ `LOADED` (รวม `SKIPPED_OLDER_CYCLE`, `SUPERSEDED`) ไม่ถูกลบ
 4. **ไม่แตะ** `approval_status`, `dbo.non_sap_target`/`sap_target`, `dbo.NON_SAP_<yyyyMM>`/`SAP_<yyyyMM>`, config
 
 `--dry-run` นับอย่างเดียว. รายละเอียด `docs/design_retention.md`. wrapper `run/retention.ps1` (มี `-DryRun`)
@@ -225,14 +231,14 @@ Task ที่เลิกใช้: `ApprovalEscalateAdminDaily` (Flow 4) แ�
 
 ## Flow 7 — manual resend (การ์ด PENDING)
 
-**trigger:** คนสั่ง `py run/_manual_resend.py --cycle 2026-11 --request SAP_0740:0740 [--expiry-hours 24] [--dry-run]` (ไม่มี wrapper .ps1)
+**trigger:** คนสั่ง `py run/_manual_resend.py --cycle 2026-11 --request SAP_0740:0740 [--expiry-hours 24] [--dry-run | --no-send]` (ไม่มี wrapper .ps1)
 ใช้เมื่อการ์ด **ยัง PENDING** แต่ผู้รับไม่ได้รับ
 
 1. `bump_for_manual_resend` — UPDATE แบบ atomic เฉพาะ `PENDING` + `card_version` ตรง: `card_version`+1, `resend_count`+1, ล้าง `responded_*`/`responder_role`/`load_status`/`escalated_at`, `action=RESEND`
    ไม่ใช่ PENDING → ปฏิเสธ `NOT_PENDING`; version ไม่ตรง → `STALE_CARD` (exit 2)
 2. `send_card(card_version+1)` — ส่งใบใหม่ (clone/export ใหม่, `event_id` ใหม่, owner + admin)
 
-`--dry-run` ของสคริปต์นี้ = ข้ามเฉพาะการยิง PA (bump + บันทึกการ์ดยังเกิดจริง). ไม่เขียน `approval_log`, ไม่จำกัดสิทธิ์ผู้สั่ง, ไม่มี cooldown.
+`--dry-run` (หรือ `DRY_RUN=1`) = plan only: พิมพ์ว่าการ์ด PENDING จะถูก bump เป็น cv+1 ไม่เขียนอะไร; `--no-send` = bump + บันทึกการ์ดใหม่จริงแต่ไม่ยิง PA (ความหมายเดิมของ `--dry-run`). ไม่เขียน `approval_log`, ไม่จำกัดสิทธิ์ผู้สั่ง, ไม่มี cooldown.
 ถ้า bump สำเร็จแต่ส่งล้ม แถวจะมี `card_version` ใหม่โดยผู้รับไม่ได้ใบใหม่
 
 ---
@@ -260,7 +266,7 @@ Task ที่เลิกใช้: `ApprovalEscalateAdminDaily` (Flow 4) แ�
 | คอลัมน์ | ค่า |
 |---|---|
 | `approval_status.status` | `PENDING`, `APPROVED`, `REJECTED`, `EXPIRED` |
-| `approval_status.load_status` | `NULL`, `LOADED`, `SUPERSEDED`, `SKIPPED_EMPTY_SOURCE`, `FAILED` |
+| `approval_status.load_status` | `NULL`, `LOADED`, `SUPERSEDED`, `SKIPPED_EMPTY_SOURCE`, `SKIPPED_OLDER_CYCLE`, `FAILED` |
 | `approval_status.action` | `SENT`, `RESEND` (รวม manual resend/resubmit และ escalate เดิม), `EXPIRED`, `RESPONDED` |
 | `approval_log.processing_status` | `PROCESSING`, `COMPLETED`, `FAILED`, `IGNORED` |
 | `scan_load_log.result` | `LOADED`, `CLOSED`, `SKIPPED_EMPTY_SOURCE`, `NO_CONFIG`, `REJECTED_OLDER_CYCLE`, `FAILED_*`, `SNAPSHOT`, `SNAPSHOT_SKIPPED`, `SNAPSHOT_BLOCKED`, `SNAPSHOT_FAILED` (CHECK constraint ใน DB) |

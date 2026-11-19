@@ -70,5 +70,10 @@ $ExitCode = $LASTEXITCODE
 "------" | Out-File -FilePath $LogFile -Append -Encoding utf8
 "=== exit code $ExitCode @ $(Get-Date -Format o) ===" | Out-File -FilePath $LogFile -Append -Encoding utf8
 
-Write-Host "expire_and_resend เสร็จ (exit $ExitCode). log: $LogFile"
+if ($ExitCode -eq 0) {
+    Write-Host "expire_and_resend เสร็จ (exit 0). log: $LogFile"
+} else {
+    Write-Warning ("expire_and_resend: มีการ์ดที่ส่งใหม่ไม่สำเร็จ (exit $ExitCode) การ์ดค้าง EXPIRED และจะไม่ถูกส่งใหม่อัตโนมัติ " +
+                   "— ดูบรรทัด 'ERROR resend' ใน log แก้สาเหตุแล้วรันคำสั่ง resubmit_card ที่พิมพ์ไว้. log: $LogFile")
+}
 exit $ExitCode

@@ -141,15 +141,15 @@ CLI สำหรับ debug: `py src/snapshot_source.py --source-key SAP_0250 -
 1. resolve config (source_registry + routing_rule) ไม่พบ = หยุด
 2. clone_on_send            -> ภาพ + header (row_count)
 3. summary_by_status        -> WIDE ได้ {} (การ์ดใช้ record_count = header.row_count)
-4. export Excel จาก snapshot ขึ้น SharePoint (ข้ามเมื่อ --dry-run หรือ SP_EXPORT_ENABLED=0; export ล้ม = ส่งการ์ดต่อโดยไม่มีปุ่ม View)
+4. export Excel จาก snapshot ขึ้น SharePoint (ข้ามเมื่อ --no-send หรือ SP_EXPORT_ENABLED=0; export ล้ม = ส่งการ์ดต่อโดยไม่มีปุ่ม View)
 5. ปั้น payload แยกต่อผู้รับ (owner เสมอ + admin ถ้ามี) แต่ละคน event_id ของตัวเอง
-6. ยิง Power Automate ทีละผู้รับ (ข้ามเมื่อ --dry-run) ไม่มีใครรับได้เลย = error ไม่บันทึก PENDING
+6. ยิง Power Automate ทีละผู้รับ (ข้ามเมื่อ --no-send) ไม่มีใครรับได้เลย = error ไม่บันทึก PENDING
 7. register_send -> approval_status PENDING (insert ใหม่ หรือ update ทับพร้อม card_version +1)
 ```
 
 - clone ก่อนยิง PA เสมอ การ์ดจึงถือยอดจากภาพเดียวกับที่ merge จะใช้
 - ถ้า PA ล้มหลัง clone ภาพที่ค้างไม่มีผลเสีย (ไม่มี status อ้างถึง) retry ที่ version เดิมได้ `ALREADY_EXISTS`
-- `--dry-run` ของ `send_card` ข้ามเฉพาะการยิง Power Automate (และการ export) **ยังเขียน snapshot + header + แถว PENDING** แล้วพิมพ์คำเตือน
+- `--no-send` ของ `send_card` (= `send_card(dry_run=True)`) ข้ามเฉพาะการยิง Power Automate (และการ export) **ยังเขียน snapshot + header + แถว PENDING** แล้วพิมพ์คำเตือน. `--dry-run` เป็นแผนล้วน (`plan_send`) ไม่เขียนอะไร
 - resend หลังหมดอายุ และ `resubmit_card` (หลัง REJECTED/EXPIRED, `card_version`+1) ผ่านทาง `send_card` เดียวกัน (escalate เลิกใช้แล้ว) จึงถ่ายภาพใหม่ทุกครั้ง
 
 ---
@@ -174,7 +174,7 @@ CLI สำหรับ debug: `py src/snapshot_source.py --source-key SAP_0250 -
 |---|---|---|
 | 1 | ไม่มี source_registry (active) หรือ routing_rule (active) หรือ target/snapshot ไม่ตรงกัน (WIDE) | `NO_CONFIG` |
 | 2 | applock `(source, company)` ขอไม่ได้ | `FAILED_LOCK` |
-| 3 | cycle guard: `cycle < ops.source_load_status.last_cycle_id` | `REJECTED_OLDER_CYCLE` |
+| 3 | cycle guard: `cycle < ops.source_load_status.last_cycle_id` | `REJECTED_OLDER_CYCLE` (`load_status = SKIPPED_OLDER_CYCLE`) |
 | 4 | ไม่มี header ของ `card_version` นี้ | `FAILED_NO_SNAPSHOT` |
 | 5 | จำนวนแถวจริง ≠ `header.row_count` | `FAILED_SNAPSHOT_INCOMPLETE` |
 | 6 | `business_key` เป็น NULL หรือซ้ำใน snapshot | `FAILED_DQ` |
@@ -207,7 +207,7 @@ CLI สำหรับ debug: `py src/snapshot_source.py --source-key SAP_0250 -
 1. **`hr` ว่างตอนส่ง:** header `row_count = 0` + 0 แถว → merge ได้ `SKIPPED_EMPTY_SOURCE` target ไม่ถูกแตะ การ์ดยัง approve ได้
 2. **resend ก่อน approve (v1 → v2):** ภาพ v2 ถ่ายใหม่ ภาพ v1 คงอยู่ merge หยิบ version ที่ APPROVED
 3. **การ์ด APPROVED ที่ไม่มี header (การ์ดเก่าก่อนมี snapshot หรือ header ถูกลบ):** merge ได้ `FAILED_NO_SNAPSHOT` ไม่เงียบ และไม่ fallback อ่าน `hr` สด (ปกติ `send_card` ไม่บันทึก PENDING ถ้า clone ล้ม จึงไม่ควรเกิดกับการ์ดใหม่)
-4. **merge รันซ้ำ:** snapshot ไม่เปลี่ยน ผลเหมือนเดิม (`row_hash` ตรง = NOCHANGE) และ `scan_unified` ข้ามการ์ดที่ `load_status` เป็น `LOADED` / `SUPERSEDED`
+4. **merge รันซ้ำ:** snapshot ไม่เปลี่ยน ผลเหมือนเดิม (`row_hash` ตรง = NOCHANGE) และ `scan_unified` ข้ามการ์ดที่ `load_status` เป็น `LOADED` / `SUPERSEDED` / `SKIPPED_OLDER_CYCLE`
 5. **Reject:** ไม่แตะ target ภาพค้างเป็นหลักฐาน ลบตาม retention
 6. **ปิดบริษัท (closure):** `merge_one(is_closing_run=True)` ไม่อ่าน snapshot (ปิดทั้งบริษัท)
 7. **รัน `unified_load.py` มือ (`--source-key/--company/--all`):** CLI ไม่มี `--card-version` ใช้ `card_version = 1` เสมอ และไม่ update `approval_status.load_status` ใช้เพื่อ debug เท่านั้น
@@ -229,7 +229,7 @@ CLI สำหรับ debug: `py src/snapshot_source.py --source-key SAP_0250 -
 
 - snapshot ใช้กติกา **by-lifecycle** (ต่างจาก `scan_load_log` / `approval_log` ที่ลบตามเวลาล้วน)
 - ลบ header ที่ `captured_at` เก่ากว่า cutoff (default 365 วัน ขั้นต่ำ 30 วัน) **และ** request ของมันจบ lifecycle แล้ว คือ `approval_status.status` เป็น `REJECTED` / `EXPIRED` หรือ (`APPROVED` และ `load_status = 'LOADED'`)
-- ไม่ลบภาพของการ์ด PENDING หรือ APPROVED ที่ยังไม่ LOADED (merge ยังต้องใช้) การ์ดที่ `load_status` เป็น `FAILED`, `SKIPPED_EMPTY_SOURCE`, `SUPERSEDED` ไม่เข้าเกณฑ์ลบ
+- ไม่ลบภาพของการ์ด PENDING หรือ APPROVED ที่ยังไม่ LOADED (merge ยังต้องใช้) การ์ดที่ `load_status` เป็น `FAILED`, `SKIPPED_EMPTY_SOURCE`, `SUPERSEDED`, `SKIPPED_OLDER_CYCLE` ไม่เข้าเกณฑ์ลบ
 - ลบเป็นก้อนต่อ header: rows (ทั้ง `approval_snapshot` และตาราง WIDE ที่มีอยู่) ก่อน แล้วค่อยลบ header (ตาม FK)
 
 ---

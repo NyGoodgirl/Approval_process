@@ -37,7 +37,8 @@
 |---|---|
 | `status` | `PENDING`, `APPROVED`, `REJECTED`, `EXPIRED` (flow ยกเลิกถูกถอดแล้ว) |
 | `action` | `SENT` (ส่งครั้งแรก), `RESEND` (resend / resubmit / manual resend; escalate เดิมเลิกใช้), `EXPIRED`, `RESPONDED` |
-| `load_status` | NULL (ยังไม่เกี่ยวกับการโหลด), `LOADED`, `SUPERSEDED`, `SKIPPED_EMPTY_SOURCE`, `FAILED` |
+| `load_status` | NULL (ยังไม่เกี่ยวกับการโหลด), `LOADED`, `SUPERSEDED`, `SKIPPED_EMPTY_SOURCE`, `SKIPPED_OLDER_CYCLE` (สถานะสุดท้าย ไม่นับ fail), `FAILED` |
+| `sent_to` | NULL (ไม่ได้ส่ง เช่น `--no-send`), `OWNER,ADMIN`, `OWNER`, `ADMIN` (CHECK `CK_approval_status_sent_to`) |
 | `responder_role` | `OWNER`, `ADMIN` (NULL = ยังไม่มีใครกด) |
 | `source_system` | `NON_SAP`, `SAP` (ประทับตอนส่งการ์ด; ใช้เลือกตาราง target ตอน merge) |
 
@@ -45,7 +46,7 @@
 
 | ตอน | โดย | ทำอะไรกับแถว |
 |---|---|---|
-| ส่งครั้งแรก | `register_send` (หลังยิง Power Automate สำเร็จ) | **INSERT** `status = PENDING`, `card_version = 1`, `resend_count = 0`, `waiting` = UPN ของ owner, `action = SENT`, `event_id` = event ของผู้รับคนแรก (owner) แล้วเติม `company_name` จาก `routing_rule` |
+| ส่งครั้งแรก | `register_send` (หลังยิง Power Automate สำเร็จ) | **INSERT** `status = PENDING`, `card_version = 1`, `resend_count = 0`, `waiting` = UPN ของ owner, `action = SENT`, `event_id` = event ของผู้รับคนแรกที่ PA รับการ์ดจริง (`--no-send` = คนแรกในรายชื่อ), `sent_to` = บทบาทที่ PA รับจริง แล้วเติม `company_name` จาก `routing_rule` |
 | resend หลังหมดอายุ (escalate เลิกใช้) | `register_send` ที่เรียกจาก `send_card` | **UPDATE ทับ**: `status = PENDING`, `card_version` ใหม่, `event_id`, `notified_at`, `expires_at`, `record_count`, `resend_count + 1`, ล้าง `responded_at` / `responded_by` / `responder_role` / `load_status` / `loaded_at`, `waiting` = owner, `action = RESEND` `escalated_at` ล้างเป็น NULL guard: ต้องยังเป็น `card_version` + `status` ที่ caller mark ไว้ (EXPIRED สำหรับ resend) ไม่ตรง = `RaceLostError` ไม่เขียนทับ |
 | resubmit (REJECTED / EXPIRED) | `src/resubmit_card.py` → `send_card` → `register_send` | UPDATE ทับแบบเดียวกัน (`card_version + 1`, `status = PENDING`, `resend_count + 1`, `action = RESEND`, ล้าง `responder_role` / `responded_by` / `load_status`) guard ด้วย status+version เดิม ไม่ตรง = `RACE_LOST` (ไม่เขียน) ผู้ดูแลสั่งมือเท่านั้น |
 | manual resend (การ์ดยัง PENDING) | `bump_for_manual_resend` | UPDATE `card_version + 1`, `resend_count + 1`, ล้าง `responded_*`, `responder_role`, `load_status`, `loaded_at`, `escalated_at`, `action = RESEND` ก่อนส่งการ์ดใหม่ guard: ต้อง PENDING + version ตรง |
@@ -68,7 +69,8 @@
 | `source_system` | send | `NON_SAP` / `SAP` (`routing_rule.source_system` ถ้าไม่ตั้งใช้ของ `source_registry`) |
 | `status` | send / callback / expire | สถานะปัจจุบัน |
 | `card_version` | send / resend | เวอร์ชันการ์ด ใบที่ version ไม่ตรงกับในแถวกดไม่ได้ (`STALE_CARD`) และ merge ใช้ snapshot ของ version ที่ APPROVED |
-| `event_id` | send | event id ของการ์ดที่ส่งให้ผู้รับคนแรก (owner) เท่านั้น ผู้รับอื่น (admin) มี `event_id` ของตัวเองซึ่งไปปรากฏที่ `approval_log` เมื่อกด |
+| `event_id` | send | event id ของการ์ดที่ส่งให้ผู้รับคนแรกที่ PA รับจริง (ปกติ owner; ถ้าส่งถึง owner ไม่สำเร็จแต่ถึง admin จะเป็นของ admin) ผู้รับอื่นมี `event_id` ของตัวเองซึ่งไปปรากฏที่ `approval_log` เมื่อกด |
+| `sent_to` | send / resend | ผู้รับที่ PA รับการ์ดใบล่าสุดจริง `OWNER,ADMIN` / `OWNER` / `ADMIN` (NULL = ไม่ได้ส่ง) ถ้า `ADMIN` อย่างเดียว แถวยัง PENDING แต่ owner ไม่เห็นการ์ด (`send_card` พิมพ์ `[WARN]`) เขียนใน `register_send` ทั้งส่งครั้งแรกและ resend/resubmit |
 | `notified_at` | send | ส่งการ์ดเมื่อไร |
 | `expires_at` | send | `now + expiry_hours` (default 24 ชม.) `expire_and_resend` หา PENDING ที่ `now >= expires_at` |
 | `responded_at` | callback | เวลาที่ endpoint รับการกด (ICT) ใช้เป็นเกณฑ์ cutoff ของ `scan_unified` |
@@ -83,7 +85,7 @@
 | `responder_role` | callback | OWNER / ADMIN ผู้กดจริง |
 | `waiting` | send / resend | UPN ของ owner เมื่อการ์ดเป็น PENDING (NULL เมื่อจบแล้ว) (escalate เดิมก็ยังเป็น owner) |
 | `action` | ทุก transition | เหตุการณ์ล่าสุด |
-| `load_status` | scan | ผลการโหลดเข้า target |
+| `load_status` | scan | ผลการโหลดเข้า target (`SKIPPED_OLDER_CYCLE` เมื่อ merge ได้ `REJECTED_OLDER_CYCLE`) |
 | `loaded_at` | scan | โหลดเข้า target เมื่อไร (เมื่อ `LOADED`) |
 | `updated_at` | ทุก UPDATE | แก้ล่าสุดเมื่อไร (DEFAULT ทำงานตอน INSERT เท่านั้น ตอน UPDATE โค้ดตั้งเอง) |
 | `company_name` | send | ชื่อบริษัทจาก `routing_rule.company_name` (สำเนาไว้ให้ report) |
@@ -121,6 +123,7 @@ claim มาก่อน stamp เสมอ
 | เหตุการณ์ | ผลที่ response | `processing_status` สุดท้าย |
 |---|---|---|
 | stamp สำเร็จ | `COMPLETED` | `COMPLETED` |
+| stamp ได้ `NOT_PENDING` แต่แถวการ์ดเก็บคำตัดสินนี้ไว้แล้ว (APPROVED/REJECTED ตรง decision, `card_version`, `responded_by` ไม่สนตัวพิมพ์, `responder_role` เดียวกัน) เช่น รอบก่อน stamp ผ่านแต่ `complete()` ล้ม แล้ว PA retry | `COMPLETED` + `"note": "already recorded"` | `COMPLETED` (ปิดแถวด้วย `complete()`) |
 | stamp ไม่ผ่าน (`STALE_CARD`, `NOT_PENDING`, `EXPIRED`) | `REJECTED_STAMP` + `reason` | `IGNORED`, `error_type` = reason |
 | กดซ้ำ / event เดิมที่จบแล้ว | `DUPLICATE_IGNORED` | ไม่เปลี่ยน |
 | ไม่มีสิทธิ์ (`UNKNOWN_REQUEST`, `NO_ROUTING_CONFIG`, `NOT_OWNER_OR_ADMIN`) | `UNAUTHORIZED_RESPONDER` + `reason` | ไม่มีแถว |
@@ -199,7 +202,7 @@ claim มาก่อน stamp เสมอ
 | `LOADED` | merge | merge สำเร็จ |
 | `CLOSED` | closure | ปิดบริษัท (ข้าม threshold) |
 | `SKIPPED_EMPTY_SOURCE` | merge | snapshot 0 แถว target ไม่ถูกแตะ |
-| `REJECTED_OLDER_CYCLE` | merge | cycle เก่ากว่า `last_cycle_id` ของคู่นั้น |
+| `REJECTED_OLDER_CYCLE` | merge | cycle เก่ากว่า `last_cycle_id` ของคู่นั้น (`approval_status.load_status` = `SKIPPED_OLDER_CYCLE` ไม่นับ fail) |
 | `NO_CONFIG` | merge | ไม่มี registry/rule active หรือ snapshot กับ target คอลัมน์ไม่ตรงกัน |
 | `FAILED_NO_SNAPSHOT` | merge | ไม่มี header ของ `card_version` ที่อนุมัติ |
 | `FAILED_SNAPSHOT_INCOMPLETE` | merge | จำนวนแถวจริง ≠ `header.row_count` |
@@ -290,7 +293,7 @@ header ยังมี `UQ_snaph_scope` กัน clone ซ้ำ และ `cap
 |---|---|---|
 | `scan_load_log` | `finished_at` | เก่ากว่า cutoff |
 | `approval_log` | `received_at` | เก่ากว่า cutoff |
-| `approval_snapshot_header` + rows (ทุกตาราง snapshot) | `captured_at` | เก่ากว่า cutoff **และ** request จบ lifecycle: `status` เป็น REJECTED / EXPIRED หรือ (APPROVED และ `load_status = 'LOADED'`) |
+| `approval_snapshot_header` + rows (ทุกตาราง snapshot) | `captured_at` | เก่ากว่า cutoff **และ** request จบ lifecycle: `status` เป็น REJECTED / EXPIRED หรือ (APPROVED และ `load_status = 'LOADED'`); การ์ด `SKIPPED_OLDER_CYCLE`/`SUPERSEDED`/`FAILED` ไม่ถูกลบ |
 
 cutoff = `RETENTION_DAYS` (default 365 วัน ขั้นต่ำ 30 วัน ต่ำกว่านี้ปฏิเสธ) ลบทีละ batch (default 5000) `--dry-run` นับอย่างเดียว
 `approval_status`, `ops.source_load_status`, `routing_rule_history` ไม่ถูกลบ

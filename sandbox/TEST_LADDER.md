@@ -19,7 +19,7 @@
 | อย่ารันพร้อมกัน | (1) เทสต์ CANONICAL ปิด `routing_rule.active` ของ source อื่นชั่วคราวแล้วเปิดคืนตอนจบ จึงห้ามรันพร้อม scheduler/คนอื่น (2) ใช้ cycle และตาราง snapshot รายเดือนชนกัน: `test_sap_split` 2095, `test_scan_unified` และ `_verify_wide_flow` 2096 (`NON_SAP_2096MM`; ใช้ชื่อ `NON_SAP_209602` ร่วมกัน), `test_expire_and_resend`/`test_approval_snapshot` 2097, `test_unified` 2098-2099, `test_snapshot` 2099 แต่ละชุด DROP ตาราง `NON_SAP_<cycle ของตัวเอง>` ตอนเริ่มและจบ |
 | กู้ rule ที่ค้าง | ถ้าเทสต์ค้างกลางทาง: `scripts/_rule_state.py save` ก่อนรัน, `diff` หลังรัน, `restore` เพื่อคืน `active`/`closed_from_cycle` (บันทึกเฉพาะ key กับสถานะ ไม่เก็บอีเมล) |
 | ไฟล์ผลที่เขียนลง repo root | `_runall_result.txt` (`_run_all.py`), `_snapresult.txt` (`test_snapshot`), `_snapshot_result.txt` (`test_approval_snapshot`), `_unifiedresult.txt` (`test_unified`), `_scanunified_result.txt` (`test_scan_unified`). ไฟล์ที่ไม่ได้รันล่าสุดเป็นของเก่า (เช่น `_runall_result.txt` ปัจจุบันเป็นผลของ 10 ชุด ก่อนเพิ่ม `test_source_discovery`) |
-| ส่งการ์ดจริง | มีเฉพาะชั้น 7 (ถ้าไม่ใช้โหมดไม่ส่งเมล), `run/_test_send_scg.py` และ `run/demo.ps1` ต้องมี `POWER_AUTOMATE_FLOW_URL` ใน `.env` และการ์ดไปถึงกล่องจดหมายของ owner/admin ใน `routing_rule` จริง ที่เหลือไม่ยิง Power Automate (เทสต์ที่เรียก `send_card` ใช้ `dry_run=True` ซึ่งยัง clone snapshot และบันทึก PENDING จริงแต่ไม่ยิง PA) |
+| ส่งการ์ดจริง | มีเฉพาะชั้น 7 (ถ้าไม่ใช้โหมดไม่ส่งเมล), `run/_test_send_scg.py` และ `run/demo.ps1` ต้องมี `POWER_AUTOMATE_FLOW_URL` ใน `.env` และการ์ดไปถึงกล่องจดหมายของ owner/admin ใน `routing_rule` จริง ที่เหลือไม่ยิง Power Automate (เทสต์ที่เรียก `send_card` ใช้ `dry_run=True` = เทียบเท่า CLI `--no-send` ซึ่งยัง clone snapshot และบันทึก PENDING จริงแต่ไม่ยิง PA) |
 | ข้อมูลทดสอบจริงที่ห้ามลบ | การ์ด `NON_SAP_UPPC:6590` รอบ `2026-11` (APPROVED, snapshot 3 เวอร์ชัน x 111 แถว) ที่ `_verify_excel_export.py` อ่าน การ์ด `NON_SAP_UPPC:6590` รอบ `2026-12` และ `SAP_0250:0250` รอบ `2026-11`..`2027-02` ที่เหลือจากการทดสอบ end-to-end และตาราง `dbo.NON_SAP_202611`, `dbo.SAP_202611`, `dbo.NON_SAP_202612`, `dbo.SAP_202612` |
 
 ---
@@ -162,7 +162,7 @@
 | callback พร้อมรับการกด | ชั้น 6c/6d เปิดอยู่ (ถ้าจะให้คนกดจริง ต้องมี tunnel + flow ชี้ URL ถูก); ตั้ง `CALLBACK_ALLOW_UPN_FALLBACK=1` เฉพาะ dev เมื่อ rule ไม่มี object id |
 | ค่าอ้างอิงจำนวนแถว | `SELECT COUNT(*) FROM hr.v_non_sap_uppc WHERE company_code = '6590'` (SAP: `hr.v_sap_0740`). จดไว้เปรียบเทียบ |
 
-**โหมดไม่ส่งเมล** (ทดสอบ DB/สถานะล้วน ไม่มีการ์ดถึงใคร): ขั้นวันที่ 25 ใช้ `send_card.py --dry-run` (ข้อ 7.1), วันที่ 26 ใช้ `expire_and_resend.py --no-send`, การกดใช้ `scripts/_post_decision.py` ยิง uvicorn ในเครื่อง; ข้ามวันที่ 25/26 ได้ด้วย `--now` ในวันเดียว (escalate เลิกใช้แล้ว ไม่มีขั้นวันที่ 30)
+**โหมดไม่ส่งเมล** (ทดสอบ DB/สถานะล้วน ไม่มีการ์ดถึงใคร): ขั้นวันที่ 25 ใช้ `send_card.py --no-send` (ข้อ 7.1; `--dry-run` เป็นแผนล้วนไม่สร้างการ์ด), วันที่ 26 ใช้ `expire_and_resend.py --no-send`, การกดใช้ `scripts/_post_decision.py` ยิง uvicorn ในเครื่อง; ข้ามวันที่ 25/26 ได้ด้วย `--now` ในวันเดียว (escalate เลิกใช้แล้ว ไม่มีขั้นวันที่ 30)
 `--no-send` เรียก `send_card(dry_run=True)` จึง clone snapshot ใหม่และบันทึกการ์ดใหม่ในฐานข้อมูลจริง แต่ไม่ยิง Power Automate และไม่ export Excel (ไฟล์เดิมใน SharePoint ไม่ถูกเขียนทับ)
 
 ### 7.1 ตารางสรุป
@@ -187,7 +187,7 @@
 | ผู้รับ | owner เสมอ + admin ถ้ามี คนละ `event_id`; PA ตอบ 202 ต่อคน. ไฟล์ Excel `{source_key}_{company}_{cycle}.xlsx` ใต้ `{SP_ROOT_FOLDER}/{cycle}/` (ล้มได้: การ์ดไปโดยไม่มีปุ่ม View) |
 | รันซ้ำ | ข้ามบริษัทนั้นด้วย `ส่งการ์ดรอบนี้ไปแล้ว` ไม่ส่งซ้ำ ไม่เปลี่ยนแถว |
 
-ทางเลือกไม่ส่งเมล: `send_card.py --source-key NON_SAP_UPPC --routing-value 6590 --cycle 2026-11 --dry-run` **ยัง clone snapshot และบันทึก PENDING จริง** (ข้ามเฉพาะการยิง PA และการ export) ทำให้ `send_monthly` ข้ามบริษัทนี้ของ cycle ต่อไป ล้างได้ด้วย `.venv/bin/python scripts/_undo_dry_run_card.py NON_SAP_UPPC 6590 2026-11 --yes` (ไม่มี `--yes` = ดูอย่างเดียว; ปฏิเสธถ้าไม่ใช่ PENDING แถวเดียว)
+ทางเลือกไม่ส่งเมล: `send_card.py --source-key NON_SAP_UPPC --routing-value 6590 --cycle 2026-11 --no-send` **ยัง clone snapshot และบันทึก PENDING จริง** (ข้ามเฉพาะการยิง PA และการ export) ทำให้ `send_monthly` ข้ามบริษัทนี้ของ cycle ต่อไป ล้างได้ด้วย `.venv/bin/python scripts/_undo_dry_run_card.py NON_SAP_UPPC 6590 2026-11 --yes` (ไม่มี `--yes` = ดูอย่างเดียว; ปฏิเสธถ้าไม่ใช่ PENDING แถวเดียว) ถ้าแค่ต้องการดูแผน (ไม่เขียนอะไร; เห็นผู้รับ, `rows_in_hr_now`, `columns_match`, `existing_card`) ใช้ `--dry-run`: exit 0 = `PLANNED`, 1 = `WOULD_FAIL`
 
 **ตรวจ (1): จำนวน snapshot = `hr`**
 
@@ -216,7 +216,7 @@
 ตรวจ (1) ซ้ำได้: `scripts/_e2e_verify.py snapshot 2026-11` เทียบ header ของ `card_version` ปัจจุบัน (v2) กับ view `hr` ณ ตอนนี้
 
 ### 7.4 (เลิกใช้) escalate_to_admin (Flow 4)
-**เลิกใช้ (legacy) ไม่อยู่ในปฏิทินจริงแล้ว:** การ์ดทุกใบ (ใบแรกวันที่ 25 และทุกใบที่ resend รายวัน) ส่งถึง owner และ admin พร้อมกันอยู่แล้ว ส่วน escalate ส่ง `card_version`+1 ให้ admin คนเดียวทำให้การ์ด owner เป็น `STALE_CARD`; `register_tasks.ps1` ถอน task `ApprovalEscalateAdminDaily`. ใช้มือเท่านั้น ข้างล่างเป็นพฤติกรรมเดิมไว้อ้างอิง (ข้ามขั้นนี้ในการทดสอบ end-to-end):
+**เลิกใช้ (legacy) ไม่อยู่ในปฏิทินจริงแล้ว:** การ์ดทุกใบ (ใบแรกวันที่ 25 และทุกใบที่ resend รายวัน) ส่งถึง owner และ admin พร้อมกันอยู่แล้ว ส่วน escalate ส่ง `card_version`+1 ให้ admin คนเดียวทำให้การ์ด owner เป็น `STALE_CARD`; `register_tasks.ps1` ถอน task `ApprovalEscalateAdminDaily`. ใช้มือเท่านั้น และรันจริงต้องใส่ `--i-know-this-is-legacy` (ไม่งั้นพิมพ์ `REFUSED` exit 2; `--dry-run` ใช้ได้ไม่ต้องใส่; `run_daily_escalate.ps1` ต้องใช้ `-DryRun`) ข้างล่างเป็นพฤติกรรมเดิมไว้อ้างอิง (ข้ามขั้นนี้ในการทดสอบ end-to-end):
 
 - ทำเฉพาะเมื่อ `now >= (วันที่ 1 ของเดือนถัดไป 00:00 ICT) - lead_days` (default `ESCALATE_LEAD_DAYS=1`) = ตั้งแต่ 00:00 ของวันสุดท้ายของเดือน (พ.ย.: วันที่ 30, ธ.ค.: วันที่ 31). ก่อนหน้านั้นพิมพ์ `ยังไม่ถึงหน้าต่าง escalate ...` และ JSON `in_window=false` (ไม่แตะอะไร). `--force` ข้ามการเช็ก; `--lead-days N` เปลี่ยนหน้าต่าง
 - หยิบ `PENDING` ที่ `escalated_at IS NULL` เท่านั้น และต้องมี `admin_upn` ใน rule ไม่งั้น `SKIP (no admin)` (`skipped_no_admin`)
@@ -235,7 +235,7 @@
 
 `--cycle` ต้องเป็นรอบของการ์ด (`2026-11`) ไม่ใช่เดือนปัจจุบัน; wrapper `scheduler/run_monthly_unified.ps1` ใช้เดือนก่อนหน้าให้เองเมื่อไม่ใส่ `-Cycle`. `--cutoff` เทียบกับ `responded_at` แบบ `<` (การกดหลัง cutoff ไม่ถูกโหลดรอบนี้)
 
-ลำดับ: เลือก APPROVED ที่ `responded_at < cutoff` และไม่ `LOADED`/`SUPERSEDED` -> `merge_one` ต่อใบจาก snapshot ของ `card_version` ที่ถูก APPROVE (ไม่อ่าน `hr` สด) -> ตั้ง `load_status` -> `run_closures` -> snapshot รายเดือน (เมื่อไม่มี fail)
+ลำดับ: เลือก APPROVED ที่ `responded_at < cutoff` และไม่ `LOADED`/`SUPERSEDED`/`SKIPPED_OLDER_CYCLE` -> `merge_one` ต่อใบจาก snapshot ของ `card_version` ที่ถูก APPROVE (ไม่อ่าน `hr` สด) -> ตั้ง `load_status` -> `run_closures` -> snapshot รายเดือน (เมื่อไม่มี fail)
 
 | คำสั่ง | ผลที่คาด |
 |---|---|
@@ -291,16 +291,16 @@
 
 | ไฟล์ | สถานะ | เหตุผล / วิธีตรวจ |
 |---|---|---|
-| `run/demo.ps1` (default `-SourceKey HR_POSITION`) | **ใช้ไม่ได้** | `send_card` หยุดด้วย `ไม่พบ config สำหรับ source_key=HR_POSITION, routing_value=1000 (seed source_registry + routing_rule ก่อน)` (รันแล้ว). ถ้าใส่ `-SourceKey` ของ source ที่ active จะส่งการ์ดจริง (`--expiry-hours 0`) แล้ว expire+resend; `-DryRun` ส่ง `--dry-run` ให้ทั้งสองขั้น: ขั้นส่งยังบันทึก PENDING จริง ขั้น expire เป็นแผนล้วน (ไม่เกิด v2) |
+| `run/demo.ps1` (default `-SourceKey HR_POSITION`) | **ใช้ไม่ได้** | `send_card` หยุดด้วย `ไม่พบ config สำหรับ source_key=HR_POSITION, routing_value=1000 (seed source_registry + routing_rule ก่อน)` (รันแล้ว). ถ้าใส่ `-SourceKey` ของ source ที่ active จะส่งการ์ดจริง (`--expiry-hours 0`) แล้ว expire+resend; `-DryRun` ใช้ `--no-send` ให้ขั้นส่ง (ต้องมีการ์ดจริงเพื่อให้ขั้น expire ทำงาน; บันทึก PENDING จริง) ส่วนขั้น expire ใช้ `--dry-run` เป็นแผนล้วน (ไม่เกิด v2) |
 | `sandbox/demo_snapshot_keep.py` (source `HR_POSITION`, บริษัท `DEMO9`, cycle `2099-12`) | **ใช้ไม่ได้** | `merge_one` คืน `NO_CONFIG` (source ไม่ active) และ query ผลลัพธ์ท้ายสคริปต์เลือกคอลัมน์ `record_status`/`attributes_json` จาก `dbo.non_sap_target` ซึ่งปัจจุบันเป็นตาราง WIDE ไม่มีคอลัมน์เหล่านั้น (ตรวจจากโค้ด; ไม่ได้รัน เพราะทิ้งข้อมูลค้างโดยตั้งใจ: `ods_hr_position`, `routing_rule`, snapshot, status ของ `DEMO9`) |
 | `sandbox/cleanup_demo9.py` | ใช้ได้ (ล้างของค้าง) | ลบข้อมูล `DEMO9` ที่ `demo_snapshot_keep.py` ทิ้งไว้เท่านั้น ไม่เกี่ยวกับ flow ปัจจุบัน |
 | `sandbox/simulate_scg_approve.py`, `probe_callback.py` กับ callback จริง | ใช้ไม่ได้ผลกับ callback จริง | ปั้น `request_id` ปลอม ไม่มีแถวใน DB จึงได้ `UNAUTHORIZED_RESPONDER`/`UNKNOWN_REQUEST`. **ยังใช้กับ `mock_callback_server.py` ได้** (ตรวจแล้วเมื่อ 2026-11-19: `COMPLETED`, และ 401 เมื่อไม่มี token) ใช้ทดสอบ payload/auth/network เท่านั้น |
 | `sandbox/mock_callback_server.py` | ใช้ได้ แต่ไม่ใช่ callback จริง | ไม่ต่อ DB ไม่ตรวจสิทธิ์ owner/admin ใช้เป็นตัวแทนเมื่อไม่มี ODBC เท่านั้น |
-| `run/_manual_resend.py` | **ใช้ได้กับ source ที่ active** | ตัวอย่างใน docstring (`--request HR_POSITION:1000`) ใช้ไม่ได้ ต้องเป็นการ์ดที่ยัง `PENDING` ของ source ปัจจุบัน เช่น `--cycle 2026-11 --request SAP_0740:0740`. bump `card_version` ก่อนแล้วจึงเรียก `send_card` ถ้า rule ถูกปิดหรือ source ไม่ active `send_card` ล้มหลัง bump แล้ว (version เพิ่มโดยผู้รับไม่ได้ใบใหม่). `--dry-run` ยัง bump + บันทึกการ์ดจริง |
+| `run/_manual_resend.py` | **ใช้ได้กับ source ที่ active** | ตัวอย่างใน docstring (`--request HR_POSITION:1000`) ใช้ไม่ได้ ต้องเป็นการ์ดที่ยัง `PENDING` ของ source ปัจจุบัน เช่น `--cycle 2026-11 --request SAP_0740:0740`. bump `card_version` ก่อนแล้วจึงเรียก `send_card` ถ้า rule ถูกปิดหรือ source ไม่ active `send_card` ล้มหลัง bump แล้ว (version เพิ่มโดยผู้รับไม่ได้ใบใหม่). `--dry-run` = แผนล้วน (พิมพ์ว่าจะ bump เป็น cv+1 ไม่เขียนอะไร); `--no-send` = bump + บันทึกการ์ดจริงแต่ไม่ยิง PA |
 | `scripts/seed_config.py` | **อย่ารัน** (ปฏิเสธเอง: exit 2 เว้นแต่ใส่ `--i-know-this-is-legacy`) | MERGE `HR_POSITION` (source_table `dbo.hr_position`) และ rule `HR_POSITION/1000` โดยตั้ง `active = 1` ทั้งคู่ = เปิด source ที่เลิกใช้กลับมา (ไม่ได้รัน; อ่านจากโค้ด). แทนที่ด้วย SharePoint List + `sync_routing_from_sharepoint.py` |
 | `scripts/seed_companies.py` (default `--source HR_POSITION`) | เลิกใช้ (ปฏิเสธเอง: exit 2 เว้นแต่ใส่ `--i-know-this-is-legacy`; `--dry-run` ยังพิมพ์ได้; เขียน `routing_rule` ตรง) | seed `routing_rule` ของ `HR_POSITION` จาก `data/Companycode-name.xlsx` (ไม่ได้รัน). ผู้อนุมัติ/ชื่อบริษัทปัจจุบันมาจาก SharePoint List (`scripts/sp_seed_companies.py` ใส่ทุกบริษัทเป็นแถวปิด) |
 | `run/demo-unified.ps1` | **ใช้ไม่ได้** | เรียก `run/_demo_unified_seed.py`, `_demo_unified_run.py`, `_demo_unified_show.py` ซึ่งไม่มีอยู่ใน `run/` (ตรวจรายชื่อไฟล์) |
-| `run/send.ps1`, `run/show-log.ps1` | ใช้ได้ แต่ตัวอย่างในหัวไฟล์ใช้ `HR_POSITION` | ใส่ source ปัจจุบัน; `send.ps1` ส่งการ์ดจริง; `show-log.ps1` default filter `DEMO_` และเขียน `_show_log_out.txt` |
+| `run/send.ps1`, `run/show-log.ps1` | ใช้ได้ แต่ตัวอย่างในหัวไฟล์ใช้ `HR_POSITION` | ใส่ source ปัจจุบัน; `send.ps1` ส่งการ์ดจริง (`-DryRun` = แผนล้วน, `-NoSend` = สร้างการ์ดไม่ยิง PA); `show-log.ps1` default filter `DEMO_` และเขียน `_show_log_out.txt` |
 | `run/status.ps1` (`_status.py`) | ใช้ได้บางส่วน | ส่วน `approval_status` และ EXPIRED ค้างใช้ได้ (รันแล้ว) แต่ส่วนตารางปลายทางอ่าน `dbo.hr_position_target` (legacy) ไม่ใช่ `non_sap_target`/`sap_target` ใช้ `scripts/_show_flow_state.py` แทน |
 | `run/scan.ps1`, `run/snapshot.ps1`, `scheduler/run_monthly_scan.ps1` | legacy | เรียก `scan_load.py` / `snapshot.py` ของเส้นทาง CANONICAL (อ่าน source สด -> `hr_position_target`) ไม่ใช่งานจริงของระบบ ใช้ `scan_unified.py` / `snapshot_unified.py` แทน. task `ApprovalScanLoadMonthly` ถูกเลิกแล้ว |
 | `run/demo-merge.ps1` (`_demo_merge.py`) | ใช้ได้ (legacy) | สาธิต `scan_load` แบบ CANONICAL ด้วยบริษัท `DEMO1`/source `DEMO_SRC` cycle `2099-01`/`2099-02` ล้างข้อมูลเองตอนจบ (รันแล้ว; INSERT 3 / UPDATE 1 + DELETE 1 + NOCHANGE 1) |

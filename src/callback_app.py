@@ -158,6 +158,14 @@ def approval_callback(
             except Exception:  # noqa: BLE001
                 pass
             raise HTTPException(status_code=500, detail="processing failed") from e
+        if stamp == "NOT_PENDING" and _already_recorded(
+                status_store.get(event.cycle_id, event.request_id), event):
+            # retry ของคำตอบที่ถูกบันทึกไปแล้ว (รอบก่อน stamp ผ่านแต่ปิด audit ไม่สำเร็จ แล้ว PA ส่งซ้ำ)
+            # แถวการ์ดเก็บคำตอบนี้ของคนนี้ที่ใบนี้อยู่แล้ว จึงตอบ COMPLETED ไม่ใช่ [Not Recorded]
+            audit_store.complete(event)
+            return {"status": "COMPLETED", "decision": event.decision,
+                    "event_id": event.event_id, "request_id": event.request_id,
+                    "cycle_id": event.cycle_id, "note": "already recorded"}
         if stamp != "APPLIED":
             # การ์ดไม่อยู่ในสถานะที่กดได้แล้ว ถือว่าจบ ปิด audit กันไม่ให้ประมวลซ้ำ
             # บันทึกเป็น IGNORED (ไม่ใช่ COMPLETED) เพื่อไม่ให้ log ดูเหมือนว่าคำตัดสินนี้ถูกใช้
@@ -177,6 +185,24 @@ def approval_callback(
                 "cycle_id": event.cycle_id}
     finally:
         conn.close()
+
+
+_DECISION_STATUS = {"APPROVE": "APPROVED", "REJECT": "REJECTED"}
+
+
+def _already_recorded(row: Optional[dict], event: ApprovalDecision) -> bool:
+    """True if the card row already holds this decision, by this person, on this card version.
+
+    That is only the case when an earlier delivery of the same event stamped the card and then
+    failed to close its audit row, so the retry must report success instead of "not recorded".
+    A different person, decision or card version is a real late click and stays IGNORED.
+    """
+    if not row:
+        return False
+    return (row.get("status") == _DECISION_STATUS.get(event.decision)
+            and int(row.get("card_version") or 0) == int(event.card_version)
+            and (row.get("responded_by") or "").strip().lower() == (event.responded_by or "").strip().lower()
+            and (row.get("responder_role") or "") == (event.responder_role or ""))
 
 
 def _match(cfg_oid: str, cfg_upn: str, resp_oid: str, resp_upn: str) -> bool:

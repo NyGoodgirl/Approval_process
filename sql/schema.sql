@@ -95,6 +95,7 @@ BEGIN
         responder_role      NVARCHAR(16)    NULL,  -- OWNER / ADMIN — ใครเป็นคนกดจริง
         waiting             NVARCHAR(256)   NULL,  -- PENDING: การ์ดส่งไปรอใคร (snapshot; NULL เมื่อจบแล้ว)
         action              NVARCHAR(16)    NULL,  -- SENT / RESEND / EXPIRED / RESPONDED (ดู migrate_action.sql)
+        sent_to             NVARCHAR(32)    NULL,  -- ผู้รับที่ PA รับการ์ดใบล่าสุดจริง OWNER,ADMIN / OWNER / ADMIN (NULL = ไม่ได้ส่ง; migrate_status_sent_to_older_cycle.sql)
         updated_at      DATETIME2(3)    NOT NULL CONSTRAINT DF_status_updated_at DEFAULT (DATEADD(HOUR,7,SYSUTCDATETIME())),
         CONSTRAINT PK_approval_status PRIMARY KEY (cycle_id, request_id)
     );
@@ -292,6 +293,13 @@ IF NOT EXISTS (SELECT 1 FROM sys.check_constraints
     ALTER TABLE [approval].[approval_status]
         ADD CONSTRAINT CK_approval_status_action
             CHECK (action IS NULL OR action IN ('SENT','RESEND','EXPIRED','RESPONDED'));
+GO
+IF NOT EXISTS (SELECT 1 FROM sys.check_constraints
+               WHERE name = N'CK_approval_status_sent_to'
+                 AND parent_object_id = OBJECT_ID(N'[approval].[approval_status]'))
+    ALTER TABLE [approval].[approval_status]
+        ADD CONSTRAINT CK_approval_status_sent_to
+            CHECK (sent_to IS NULL OR sent_to IN ('OWNER,ADMIN','OWNER','ADMIN'));
 GO
 
 -- approval_log

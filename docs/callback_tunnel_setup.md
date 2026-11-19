@@ -132,7 +132,8 @@ DYLD_LIBRARY_PATH=/opt/homebrew/opt/openssl@3/lib \
 |---|---|---|
 | owner/admin กดการ์ดใบล่าสุดที่ยัง PENDING และไม่หมดอายุ | `COMPLETED` | `COMPLETED` |
 | `event_id` เดิมยิงซ้ำ | `DUPLICATE_IGNORED` | ไม่เพิ่มแถว |
-| อีกคนกดหลังมีคนตัดสินแล้ว | `REJECTED_STAMP` reason `NOT_PENDING` | `IGNORED` (`error_type=NOT_PENDING`) |
+| คนเดิมกดคำตัดสินเดิมบน card_version เดิมที่ถูกบันทึกไว้แล้ว (เช่น รอบก่อน stamp ผ่านแต่ `complete()` ล้ม HTTP 500 แล้ว PA retry) | `COMPLETED` + `note: already recorded` | `COMPLETED` |
+| อีกคนกดหลังมีคนตัดสินแล้ว (หรือคนเดิมกดคำตัดสินอื่น/การ์ดอื่น) | `REJECTED_STAMP` reason `NOT_PENDING` | `IGNORED` (`error_type=NOT_PENDING`) |
 | กดการ์ดใบเก่า (card_version ไม่ใช่ล่าสุด) | `REJECTED_STAMP` reason `STALE_CARD` | `IGNORED` |
 | กดหลัง `expires_at` (แม้ job ยังไม่ sweep) | `REJECTED_STAMP` reason `EXPIRED` | `IGNORED` |
 | ผู้กดไม่ใช่ owner/admin | `UNAUTHORIZED_RESPONDER` reason `NOT_OWNER_OR_ADMIN` | ไม่มีแถว |

@@ -37,6 +37,32 @@ class RaceLostError(Exception):
     NOT retry blindly.
     """
 
+
+class CardExistsError(Exception):
+    """A first send (no expected_card_version) found a card already there for the cycle.
+
+    Overwriting it would reset a decided card (even APPROVED and LOADED) back to PENDING,
+    wipe responded_by / load_status and move card_version backwards. The message says
+    which command to use instead.
+    """
+
+    def __init__(self, cycle_id: str, request_id: str, status: str, card_version: int) -> None:
+        self.cycle_id, self.request_id = cycle_id, request_id
+        self.status, self.card_version = status, card_version
+        super().__init__(
+            f"มีการ์ดของ {request_id} รอบ {cycle_id} อยู่แล้ว (status={status}, card_version={card_version}) "
+            f"ไม่เขียนทับ: {existing_card_hint(status)}")
+
+
+def existing_card_hint(status: str) -> str:
+    """What to do instead of a second first-send, per status of the existing card."""
+    if status == STATUS_PENDING:
+        return ("การ์ดยังรอตอบ ให้รอ expire_and_resend ส่งใบใหม่เมื่อหมดอายุ "
+                "หรือ run/_manual_resend.py ถ้าผู้รับไม่ได้รับการ์ด")
+    if status in _RESUBMITTABLE:
+        return "ใช้ src/resubmit_card.py เพื่อส่งการ์ดใหม่ (card_version+1)"
+    return "การ์ดถูกอนุมัติแล้ว จบสำหรับรอบนี้ ห้ามส่งทับ"
+
 # คอลัมน์ทั้งหมดของตาราง status เรียงตามลำดับที่อ่านมาเป็น dict
 _STATUS_COLUMNS = (
     "cycle_id", "request_id", "source_system", "status", "card_version",
@@ -48,9 +74,14 @@ _STATUS_COLUMNS = (
     "loaded_at", "load_status",
     # รอใครกดอยู่ (snapshot ตอนส่งการ์ด; NULL เมื่อไม่ใช่ PENDING)
     "waiting",
+    # ผู้รับที่ Power Automate รับการ์ดใบล่าสุดจริง: OWNER,ADMIN / OWNER / ADMIN (NULL = ไม่ได้ส่ง)
+    "sent_to",
     # เหตุการณ์ล่าสุดของการ์ด: SENT / RESEND / EXPIRED / RESPONDED
     "action",
 )
+
+# ค่าที่ sent_to รับได้ (บทบาทของผู้รับที่ Power Automate รับการ์ดจริง)
+_SENT_TO_VALUES = {"OWNER,ADMIN", "OWNER", "ADMIN"}
 
 # ค่าของคอลัมน์ action (escalate นับเป็น RESEND; ดู escalated_at ประกอบถ้าต้องแยก)
 ACTION_SENT = "SENT"            # ส่งครั้งแรก
@@ -202,8 +233,12 @@ class ApprovalStatusStore:
         waiting: Optional[str] = None,
         expected_card_version: Optional[int] = None,
         expected_status: Optional[str] = None,
+        sent_to: Optional[str] = None,
     ) -> None:
         """Insert a new PENDING row, or bump card_version on resend.
+
+        sent_to records which roles Power Automate really accepted the card for
+        ('OWNER,ADMIN', 'OWNER', 'ADMIN'; None = not sent, e.g. dry-run).
 
         waiting snapshots who this card was sent to so reports show who a
         PENDING card is waiting on, independent of later routing_rule changes.
@@ -227,13 +262,20 @@ class ApprovalStatusStore:
         card_version-only guard would NOT catch an in-place approve; the
         status guard is what closes that hole. When the guard matches 0 rows we
         raise RaceLostError so the caller learns the card moved on. Pass None
-        (first send) to skip the guard; the INSERT path never needs it.
+        only for a first send: when a row already exists and expected_card_version
+        is None, CardExistsError is raised and nothing is written.
         """
         _validate_send_inputs(cycle_id, request_id, source_system, event_id)
         cycle_id, request_id = _t(cycle_id), _t(request_id)
         waiting_value = _t(waiting) or None
+        if sent_to is not None and sent_to not in _SENT_TO_VALUES:
+            raise ValueError(f"sent_to must be one of {sorted(_SENT_TO_VALUES)} or None")
         cur = self._conn.cursor()
         existing = self.get(cycle_id, request_id)
+        if existing is not None and expected_card_version is None:
+            # ไม่บอกว่าการ์ดเดิมควรอยู่สถานะไหน = ผู้เรียกคิดว่าเป็นการส่งครั้งแรก แต่มีการ์ดอยู่แล้ว
+            # ห้ามเขียนทับ (เคยทำให้การ์ดที่ APPROVED/LOADED กลับเป็น PENDING และ card_version ถอยหลัง)
+            raise CardExistsError(cycle_id, request_id, existing["status"], int(existing["card_version"]))
         params = (
             STATUS_PENDING, int(card_version), event_id,
             _to_db_dt(notified_at), _to_db_dt(expires_at),
@@ -246,11 +288,11 @@ class ApprovalStatusStore:
                 "(cycle_id, request_id, source_system, status, card_version, event_id, "
                 " notified_at, expires_at, record_count, target_table, source_key, "
                 " routing_value, source_table, resend_count, updated_at, "
-                " waiting, action) "
+                " waiting, action, sent_to) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, DATEADD(HOUR, 7, SYSUTCDATETIME()), ?, "
-                f"'{ACTION_SENT}')",
+                f"'{ACTION_SENT}', ?)",
                 cycle_id, request_id, source_system, *params,
-                waiting_value,
+                waiting_value, sent_to,
             )
         else:
             # escalate: mark_escalated เพิ่งประทับ escalated_at มาก่อน send_card
@@ -276,10 +318,10 @@ class ApprovalStatusStore:
                 "resend_count = ISNULL(resend_count, 0) + 1, "
                 "responded_at = NULL, responded_by = NULL, responder_role = NULL, "
                 "load_status = NULL, loaded_at = NULL, "
-                f"waiting = ?, action = '{ACTION_RESEND}', "
+                f"waiting = ?, action = '{ACTION_RESEND}', sent_to = ?, "
                 f"{escalation_clause}updated_at = DATEADD(HOUR, 7, SYSUTCDATETIME()) "
                 f"WHERE cycle_id = ? AND request_id = ?{guard_sql}",
-                *params, waiting_value, cycle_id, request_id, *guard_params,
+                *params, waiting_value, sent_to, cycle_id, request_id, *guard_params,
             )
             if expected_card_version is not None and cur.rowcount == 0:
                 # row เปลี่ยนไปแล้วระหว่าง mark -> send_card (เช่น ถูก approve)

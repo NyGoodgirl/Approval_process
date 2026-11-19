@@ -106,8 +106,8 @@ def run_guard(cur, cycle: str, system: str = "NON_SAP") -> Dict[str, Any]:
     group_a: List[Tuple[str, str]] = []        # ไม่มีผล scan เลย
     for sk, co in expected:
         latest = _latest_result(cur, cycle, sk, co)
-        if latest in ("LOADED", "CLOSED"):
-            continue  # ครบ
+        if latest in ("LOADED", "CLOSED", "REJECTED_OLDER_CYCLE"):
+            continue  # ครบ (REJECTED_OLDER_CYCLE = โหลดรอบที่ใหม่กว่าไปแล้ว ไม่มีอะไรต้องโหลดของรอบนี้อีก)
         if latest == "SKIPPED_EMPTY_SOURCE":
             if _baseline_result(cur, cycle, sk, co) == "LOADED":
                 group_c.append((sk, co))   # เพิ่งเปลี่ยนจากมีข้อมูลเป็นว่าง
