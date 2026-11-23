@@ -25,7 +25,9 @@ sys.path.insert(0, str(_SRC.parent / "scripts"))
 sys.path.insert(0, str(_SRC))
 
 from _db import connect  # noqa: E402
-from approval_store import ApprovalStatusStore, CardExistsError, RaceLostError  # noqa: E402
+from approval_store import (  # noqa: E402
+    ApprovalStatusStore, CardExistsError, RaceLostError, clamp_expiry_to_cycle, cycle_cutoff,
+)
 from config_store import ConfigStore  # noqa: E402
 from card_builder import build_payload  # noqa: E402
 from pa_client import PowerAutomateApprovalClient  # noqa: E402
@@ -41,6 +43,20 @@ _ICT = timezone(timedelta(hours=7))
 def _iso(dt: datetime) -> str:
     """ISO string ในเขตเวลาไทย (ICT) — ค่าเวลาที่เก็บ/ส่งการ์ดเป็นเวลาไทยทั้งหมด."""
     return dt.astimezone(_ICT).isoformat()
+
+
+SHORT_EXPIRY_WARN = timedelta(hours=2)
+
+
+def _warn_short_expiry(now: datetime, expires_dt: datetime, cycle_id: str) -> None:
+    """Warn the operator when the card gets less than ~2h because the cycle cut-off is close."""
+    cutoff = cycle_cutoff(cycle_id)
+    remaining = expires_dt - now
+    if cutoff is not None and expires_dt == cutoff and remaining < SHORT_EXPIRY_WARN:
+        minutes = max(int(remaining.total_seconds() // 60), 0)
+        print(f"[WARN] การ์ดนี้จะอยู่ได้เพียง ~{minutes} นาที (หมดอายุ {_iso(expires_dt)} ตามเส้นตัดของรอบ "
+              f"{cycle_id}) ถ้าไม่พอให้ผู้อนุมัติตอบ ให้รอส่งหลังเส้นตัดแทน (ไม่ถูกจำกัดอายุ) "
+              f"แล้วรัน scan_unified --cycle {cycle_id} ซ้ำหลังอนุมัติ", file=sys.stderr)
 
 
 def _should_export(export_view: Optional[bool], dry_run: bool) -> bool:
@@ -102,7 +118,11 @@ def send_card(
 
         event_id = str(uuid.uuid4())
         now = datetime.now(_ICT)
-        expires_at = _iso(now + timedelta(hours=expiry_hours))
+        # การ์ดต้องถูกตัดสินก่อนเส้นตัดรายเดือน (00:00 วันที่ 1 เดือนถัดจาก cycle) เพราะ scan รันวันที่ 1
+        # ส่งหลังเส้นตัด (resubmit มือ) ไม่ clamp ไม่งั้นการ์ดหมดอายุทันที
+        expires_dt = clamp_expiry_to_cycle(now, now + timedelta(hours=expiry_hours), cycle_id)
+        expires_at = _iso(expires_dt)
+        _warn_short_expiry(now, expires_dt, cycle_id)
 
         # เก็บภาพข้อมูลไว้ก่อนส่ง เพื่อให้ยอดบนการ์ดกับตอน merge เป็นชุดเดียวกัน
         from snapshot_source import clone_on_send, summary_by_status
@@ -295,9 +315,16 @@ def plan_send(*, source_key: str, routing_value: str, cycle_id: str,
         recipients = [{"role": "OWNER", "upn": ctx["approver_upn"]}]
         if (ctx.get("admin_upn") or "").strip():
             recipients.append({"role": "ADMIN", "upn": ctx["admin_upn"].strip()})
+        now = datetime.now(_ICT)
+        expires_dt = clamp_expiry_to_cycle(now, now + timedelta(hours=expiry_hours), cycle_id)
         plan.update({"source_system": ctx["source_system"], "target_table": ctx["target_table"],
                      "recipients": recipients,
-                     "expires_in_hours": expiry_hours, "card_version": 1})
+                     "expires_in_hours": expiry_hours,
+                     "expires_at": _iso(expires_dt),
+                     "expires_in_hours_effective": round((expires_dt - now).total_seconds() / 3600, 2),
+                     "clamped_to_cycle_cutoff": expires_dt < now + timedelta(hours=expiry_hours),
+                     "card_version": 1})
+        _warn_short_expiry(now, expires_dt, cycle_id)
 
         existing = ApprovalStatusStore(conn, _STATUS_TABLE).get(cycle_id, request_id)
         if existing is not None:

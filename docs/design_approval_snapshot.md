@@ -128,7 +128,7 @@ header ยังเป็น anchor ของ retention (`captured_at`) แล�
 - ส่งการ์ดซ้ำ version เดิม (เช่น PA ล้มแล้วรันใหม่) ได้ภาพเดิม ไม่ถ่ายใหม่ ภาพที่ได้จึงเป็นข้อมูล ณ ครั้งแรกที่ถ่าย
 - `card_version` ใหม่ (resend / resubmit) ถ่ายภาพใหม่จาก `hr` ณ เวลานั้น
 
-ฟังก์ชันช่วย: `get_header(...)` คืน header หรือ None, `count_rows(snapshot_header_id, source_key=...)` นับแถวจริงของภาพ (ใช้ตาราง WIDE เมื่อระบุ source_key ของ source แบบ WIDE), `summary_by_status(...)` คืน `{}` สำหรับ WIDE (ไม่มีคอลัมน์ status การ์ดโชว์เฉพาะยอดรวม)
+ฟังก์ชันช่วย: `get_header(...)` คืน header หรือ None, `count_rows(snapshot_header_id, source_key=...)` นับแถวจริงของภาพ (ใช้ตาราง WIDE เมื่อระบุ source_key ของ source แบบ WIDE), `summary_by_status(...)` สำหรับ WIDE คำนวณ Active / New Joiner / Resigned จากวันที่ในเดือนของ cycle (New Joiner = `scg_hiring_date` ในเดือน; Active = เข้างานก่อนเดือนและไม่ได้ออกก่อนเดือน; ไม่นับซ้ำ. Resigned: SAP = `employment_status_text` ไม่ใช่ 'Active' และ `termination_date` อยู่ในเดือนหรือว่าง (SAP ไม่ส่งวันที่ก็นับ จึงอาจรวมคนที่ออกก่อนเดือนที่ไม่มีวันที่); NON_SAP = `termination_reason`='Resignation' และ `termination_date` ในเดือน)
 
 CLI สำหรับ debug: `py src/snapshot_source.py --source-key SAP_0250 --company 0250 --cycle 2027-01 --request-id SAP_0250:0250 --card-version 1`
 (เขียน header + rows จริงลง DB)
@@ -140,7 +140,7 @@ CLI สำหรับ debug: `py src/snapshot_source.py --source-key SAP_0250 -
 ```
 1. resolve config (source_registry + routing_rule) ไม่พบ = หยุด
 2. clone_on_send            -> ภาพ + header (row_count)
-3. summary_by_status        -> WIDE ได้ {} (การ์ดใช้ record_count = header.row_count)
+3. summary_by_status        -> WIDE ได้ Active/New Joiner/Resigned (record_count = header.row_count)
 4. export Excel จาก snapshot ขึ้น SharePoint (ข้ามเมื่อ --no-send หรือ SP_EXPORT_ENABLED=0; export ล้ม = ส่งการ์ดต่อโดยไม่มีปุ่ม View)
 5. ปั้น payload แยกต่อผู้รับ (owner เสมอ + admin ถ้ามี) แต่ละคน event_id ของตัวเอง
 6. ยิง Power Automate ทีละผู้รับ (ข้ามเมื่อ --no-send) ไม่มีใครรับได้เลย = error ไม่บันทึก PENDING

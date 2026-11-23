@@ -27,6 +27,7 @@ _ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(_ROOT / "scripts"))
 sys.path.insert(0, str(_ROOT / "src"))
 
+import approval_store as ast  # noqa: E402
 import expire_and_resend as ear  # noqa: E402
 
 _PASS, _FAIL = [], []
@@ -175,6 +176,86 @@ def main() -> int:
            and summary["lapsed"] == 0 and summary["skipped_not_due"] == 1
            and store.expired_calls == [],
            f"(summary={ {k: summary[k] for k in ('expired','resent','lapsed','skipped_not_due')} })")
+
+    # 8) grace: card expires 06:00:40 tomorrow, job starts 06:00:00 -> still picked up
+    summary, store, sent = _run(
+        [_row("2026-11", "2026-11-11T06:00:40+07:00", cv=2)],
+        "2026-11-11T06:00:00+07:00",
+    )
+    _check("grace_picks_up_drifted_card",
+           summary["expired"] == 1 and summary["resent"] == 1 and len(sent) == 1,
+           f"(summary={ {k: summary[k] for k in ('expired','resent','skipped_not_due')} })")
+
+    # 8b) first card (sent 06:30) vs the 06:00 job -> within 60 min grace
+    summary, store, sent = _run(
+        [_row("2026-11", "2026-11-26T06:30:00+07:00", cv=1)],
+        "2026-11-26T06:00:00+07:00",
+    )
+    _check("grace_picks_up_first_card",
+           summary["resent"] == 1 and len(sent) == 1,
+           f"(summary={ {k: summary[k] for k in ('expired','resent','skipped_not_due')} })")
+
+    # 8c) beyond grace -> untouched (expires 07:01, now 06:00)
+    summary, store, sent = _run(
+        [_row("2026-11", "2026-11-26T07:01:00+07:00", cv=1)],
+        "2026-11-26T06:00:00+07:00",
+    )
+    _check("beyond_grace_untouched",
+           summary["expired"] == 0 and summary["skipped_not_due"] == 1,
+           f"(summary={ {k: summary[k] for k in ('expired','skipped_not_due')} })")
+
+    # 9) clamp: sent on the 30th at 06:00 -> expires 00:00 on the 1st (not 06:00 on the 31st)
+    clamp = ast.clamp_expiry_to_cycle
+    cut = datetime(2026, 12, 1, tzinfo=_ICT)
+    sent_at = datetime(2026, 11, 30, 6, 0, tzinfo=_ICT)
+    got = clamp(sent_at, sent_at + timedelta(hours=24), "2026-11")
+    _check("clamp_sent_on_30th", got == cut, f"got {got}")
+
+    # 9b) sent early in the month -> unchanged
+    early = datetime(2026, 11, 25, 6, 30, tzinfo=_ICT)
+    got = clamp(early, early + timedelta(hours=24), "2026-11")
+    _check("clamp_early_unchanged", got == early + timedelta(hours=24), f"got {got}")
+
+    # 9c) sent after the cut-off (manual resubmit) -> not clamped
+    late = datetime(2026, 12, 2, 10, 0, tzinfo=_ICT)
+    got = clamp(late, late + timedelta(hours=24), "2026-11")
+    _check("clamp_after_cutoff_unchanged", got == late + timedelta(hours=24), f"got {got}")
+
+    # 9d) bad cycle -> unchanged (never wrongly cut); December rolls the year
+    got = clamp(early, early + timedelta(hours=24), "bad")
+    _check("clamp_bad_cycle_unchanged", got == early + timedelta(hours=24), f"got {got}")
+    dec = datetime(2026, 12, 31, 6, 0, tzinfo=_ICT)
+    got = clamp(dec, dec + timedelta(hours=24), "2026-12")
+    _check("clamp_december", got == datetime(2027, 1, 1, tzinfo=_ICT), f"got {got}")
+
+    # 10) mark_decision at 00:30 on the 1st on a clamped card -> EXPIRED
+    class _Store(ast.ApprovalStatusStore):
+        def __init__(self):  # no DB
+            pass
+
+        def get(self, cycle_id, request_id):
+            return {"status": "PENDING", "card_version": 3,
+                    "expires_at": datetime(2026, 12, 1, 0, 0)}  # naive ICT, as stored
+
+    res = _Store().mark_decision(
+        cycle_id="2026-11", request_id="r1", card_version=3, decision="APPROVE",
+        responded_by="u@x", responded_at="2026-12-01T00:30:00+07:00")
+    _check("decision_after_cutoff_expired", res == "EXPIRED", f"got {res}")
+
+    # 11) send_card warns when the clamped card lives < 2h (stderr), silent otherwise
+    import io
+    import contextlib
+    import send_card as sc
+    buf = io.StringIO()
+    t = datetime(2026, 11, 30, 23, 50, tzinfo=_ICT)
+    with contextlib.redirect_stderr(buf):
+        sc._warn_short_expiry(t, clamp(t, t + timedelta(hours=24), "2026-11"), "2026-11")
+    _check("short_expiry_warns", "[WARN]" in buf.getvalue() and "10 นาที" in buf.getvalue(),
+           f"got {buf.getvalue()!r}")
+    buf = io.StringIO()
+    with contextlib.redirect_stderr(buf):
+        sc._warn_short_expiry(early, early + timedelta(hours=24), "2026-11")
+    _check("normal_expiry_silent", buf.getvalue() == "", f"got {buf.getvalue()!r}")
 
     print(f"\n{len(_PASS)} passed, {len(_FAIL)} failed")
     return 0 if not _FAIL else 1

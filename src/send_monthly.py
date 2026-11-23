@@ -2,8 +2,8 @@
 
 On the 25th, every active company in routing_rule gets one card for the current
 month's cycle (run on 2026-11-25 -> cycle 2026-11). That card then follows the
-existing daily jobs: expire/resend (06:00) and escalate to admin (07:00) until the
-merge on the 1st of next month.
+existing daily job, expire/resend (06:00), until the merge on the 1st of next month.
+(Every card already goes to the owner and the admin together; escalate_to_admin is retired.)
 
 A company is skipped when:
   - its routing_rule or source_registry row is inactive

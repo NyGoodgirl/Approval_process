@@ -117,7 +117,11 @@ dbo.NON_SAP_<yyyyMM> | dbo.SAP_<yyyyMM>
    ซ่อนคอลัมน์ละเอียดอ่อนเป็นค่าเริ่มต้น (บัตรประชาชน ภาษี ประกันสังคม พาสปอร์ต ธนาคาร เงินเดือน/ค่าตอบแทน) ปรับด้วย `EXPORT_HIDE_COLUMNS`
    ล้มได้ = ส่งการ์ดโดยไม่มีปุ่ม View
 4. ปั้น Adaptive Card; ยิง Power Automate **ถึง owner และ admin พร้อมกัน** (แต่ละคนมี `event_id` ของตัวเอง ใครกดก่อนชนะ)
-5. **บันทึก `approval_status` = `PENDING`** (หลังยิง PA สำเร็จ) `card_version=1`, `expires_at = ตอนนี้ + 24 ชม.`, `action=SENT`, `event_id` = ของผู้รับคนแรกที่ PA รับจริง, `sent_to` = บทบาทที่ PA รับจริง (`OWNER,ADMIN` / `OWNER` / `ADMIN`; NULL = ไม่ได้ส่ง เช่น `--no-send`) ถ้าถึงเฉพาะ admin แถวยังเป็น `PENDING` (`sent_to='ADMIN'`) และ `send_card` พิมพ์ `[WARN] การ์ดถึงเฉพาะ ADMIN ไม่ถึง OWNER`; ถ้าไม่มีใครได้รับจะไม่บันทึก PENDING. ทุก resend/resubmit ตั้ง `sent_to` ใหม่
+5. **บันทึก `approval_status` = `PENDING`** (หลังยิง PA สำเร็จ) `card_version=1`, `expires_at = ตอนนี้ + 24 ชม.` **แต่ไม่เกิน 00:00 วันที่ 1 ของเดือนถัดจาก cycle**, `action=SENT`
+
+> **เส้นตัดของรอบ:** `expires_at` ถูกจำกัดไม่เกิน 00:00 วันที่ 1 ของเดือนถัดไป (ตรงกับที่ `scan_unified` รัน 03:00) ผู้อนุมัติจึงกดได้ถึงสิ้นเดือนเท่านั้น
+> กดหลังนั้นได้ `EXPIRED` ไม่ใช่ APPROVED ที่ไม่ถูกโหลด. ถ้าส่ง (เช่น `resubmit_card`) **หลัง**เส้นตัดจะไม่ถูกจำกัด และ `send_card` พิมพ์ `[WARN]` เมื่อการ์ดเหลืออายุน้อยกว่า 2 ชม. เพราะชนเส้นตัด
+> การ์ดที่ค้าง PENDING ตอน deploy ต้องรัน `sql/migrate_clamp_pending_expiry.sql` หนึ่งครั้ง (หรือ deploy ก่อนวันที่ 25), `event_id` = ของผู้รับคนแรกที่ PA รับจริง, `sent_to` = บทบาทที่ PA รับจริง (`OWNER,ADMIN` / `OWNER` / `ADMIN`; NULL = ไม่ได้ส่ง เช่น `--no-send`) ถ้าถึงเฉพาะ admin แถวยังเป็น `PENDING` (`sent_to='ADMIN'`) และ `send_card` พิมพ์ `[WARN] การ์ดถึงเฉพาะ ADMIN ไม่ถึง OWNER`; ถ้าไม่มีใครได้รับจะไม่บันทึก PENDING. ทุก resend/resubmit ตั้ง `sent_to` ใหม่
 
 | โหมด | ผล |
 |---|---|
@@ -165,7 +169,7 @@ register_send ─► PENDING ─► APPROVED ─► (scan_unified: load_status =
 
 ## 7. งานรายวัน: expire / resend (และ escalate ที่เลิกใช้)
 
-**`expire_and_resend`** (06:00): หยิบการ์ด `PENDING` ที่ `now >= expires_at` →
+**`expire_and_resend`** (06:00): หยิบการ์ด `PENDING` ที่ `expires_at <= now + 60 นาที` (grace, `--grace-minutes`; กันการ์ดที่ `expires_at` เลย 06:00 ไปไม่กี่วินาทีถูกข้ามไปอีกวัน) →
 `mark_expired` (atomic) → ถ้ายังไม่ถึงวันที่ 1 ของเดือนถัดจาก cycle: ส่งใหม่ผ่าน `send_card` เป็น `card_version+1`
 (clone snapshot ใหม่ ณ ตอนนั้น, `resend_count+1`, `action=RESEND`, ใบเก่าใช้ไม่ได้ → `STALE_CARD`) · ถ้าถึงแล้ว: `LAPSED` คง `EXPIRED` ไม่ส่งใหม่
 ใบที่ resend ล้มบันทึกเป็น error แล้วไปใบถัดไป การ์ดใบนั้นค้างเป็น `EXPIRED` และงานวันถัดไปไม่หยิบซ้ำ (ไม่ retry อัตโนมัติ)

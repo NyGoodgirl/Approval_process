@@ -142,7 +142,6 @@ source `HR_POSITION` ไม่ active และทุก rule ปิด; ไม�
 - เพิ่ม test ให้ `retention_purge.py` และเพิ่ม `tests/test_expire_cutoff_unit.py` (กับ `tests/smoke_schema.py`) เข้า `tests/_run_all.py` (ยังไม่อยู่ใน `TESTS`; `scripts/_run_old_tests.py` รันให้ครบ 13 ชุด)
 - เปลี่ยนชื่อพารามิเตอร์ `now_utc` ของ `expire_and_resend` / `escalate_to_admin` (ค่าเป็น ICT) ซึ่ง test ใช้เป็น keyword (ยังชื่อเดิม)
 - `scan_unified --cutoff` ที่ไม่มี offset ถูกตีความเป็นเวลาของเครื่องที่รัน (help ระบุให้ใส่ offset แต่โค้ดไม่บังคับ) (`expire_and_resend --now` ตีความไม่มี offset เป็น ICT)
-- `src/approval_store.py` (คอมเมนต์ใกล้ `_ICT`) อ้างถึง `docs/time_zone.md` ที่ไม่มีไฟล์จริง
 - ให้เจ้าของ flow ยืนยันกฎที่ใช้ตัดสินว่า "ตอบแล้ว/หมดอายุ/การ์ดเก่า" ใน flow ให้ตรงกับของ callback (ข้อ 5)
 - รายการในหัวข้อ 4 ส่วน "พบจากการอ่านโค้ด" ที่ยังไม่มีการตัดสินใจ
 

@@ -15,6 +15,12 @@ it (no point emailing about a cycle that already loaded). Such a card stays
 EXPIRED for good -- that lingering EXPIRED is the signal that a source was never
 actioned for its whole cycle. Still manually resubmittable like any EXPIRED.
 
+Grace: a card counts as overdue when expires_at <= now + 60 minutes (--grace-minutes). Cards
+resent by this job get expires_at a little after the job's own start time, and the first card
+(sent 06:30) expires after the 06:00 run; without grace both would be skipped for another day.
+send_card clamps expires_at to the cycle cut-off (00:00 on the 1st), so a card can never be
+approved after the monthly scan window.
+
 Run: py src/expire_and_resend.py [--dry-run | --no-send] [--now 2026-11-02T00:05:00Z]
   --dry-run  show the plan only; nothing is written or sent
   --no-send  do everything except the Power Automate call (testing only)
@@ -24,7 +30,6 @@ from __future__ import annotations
 
 import argparse
 import os
-import re
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -36,13 +41,15 @@ sys.path.insert(0, str(_SRC))
 
 from _db import connect  # noqa: E402
 from approval_store import ApprovalStatusStore, RaceLostError  # noqa: E402
+from approval_store import cycle_cutoff as _cycle_cutoff  # noqa: E402,F401  (shared; tests import it from here)
 from send_card import send_card  # noqa: E402
 
 _SCHEMA = os.environ.get("AZURE_SQL_SCHEMA", "approval")
 _STATUS_TABLE = f"{_SCHEMA}.approval_status"
 
-_CYCLE_RE = re.compile(r"^(\d{4})-(\d{2})$")
-
+# เผื่อเวลาตอนตัดสินว่าการ์ดหมดอายุ: ใบที่ส่งตอนงานรันก่อนหน้า/ใบแรก 06:30 จะได้ expires_at
+# เลย 06:00 ของวันถัดไปเล็กน้อย ถ้าเทียบตรงๆ จะถูกข้ามไปอีกวัน
+EXPIRY_GRACE_MINUTES = 60
 
 _ICT = timezone(timedelta(hours=7))
 
@@ -59,27 +66,10 @@ def _parse_dt(value: Any) -> datetime:
     return parsed.astimezone(_ICT) if parsed.tzinfo is not None else parsed.replace(tzinfo=_ICT)
 
 
-def _cycle_cutoff(cycle_id: str) -> Optional[datetime]:
-    """First day of the month after the card's cycle, midnight Thai time.
-
-    cycle '2026-11' -> 2026-12-01T00:00:00+07. On or after this instant a still
-    PENDING card has missed its monthly load window. Returns None when cycle_id
-    is not YYYY-MM so the caller can fall back to resend (never wrongly cut).
-    """
-    m = _CYCLE_RE.match((cycle_id or "").strip())
-    if not m:
-        return None
-    year, month = int(m.group(1)), int(m.group(2))
-    if month == 12:
-        year, month = year + 1, 1
-    else:
-        month += 1
-    return datetime(year, month, 1, 0, 0, 0, tzinfo=_ICT)
-
-
 def expire_and_resend(
     *, now_utc: Optional[Any] = None, dry_run: bool = False,
     expiry_hours: int = 24, source_key: Optional[str] = None, plan_only: bool = False,
+    grace_minutes: int = EXPIRY_GRACE_MINUTES,
 ) -> dict:
     """Expire overdue PENDING cards and resend each with card_version bumped.
 
@@ -120,7 +110,8 @@ def expire_and_resend(
                 continue
 
             expires_at = _parse_dt(exp_raw)
-            if now < expires_at:
+            # ถือว่าหมดอายุเมื่อ expires_at ไม่เกิน now + grace (ดู EXPIRY_GRACE_MINUTES)
+            if now + timedelta(minutes=grace_minutes) < expires_at:
                 skipped_not_due.append({**key, "expires_at": expires_at.isoformat()})
                 continue
 
@@ -225,6 +216,8 @@ def main() -> int:
                     help="เวลาอ้างอิง ISO (เช่น 2026-11-02T00:05:00Z) — เริ่มต้น=ตอนนี้ UTC")
     ap.add_argument("--expiry-hours", type=int, default=24,
                     help="อายุการ์ดใบใหม่ที่ resend (ชม.)")
+    ap.add_argument("--grace-minutes", type=int, default=EXPIRY_GRACE_MINUTES,
+                    help="เผื่อเวลา: การ์ดที่ expires_at ไม่เกิน now+N นาทีถือว่าหมดอายุ (default 60)")
     ap.add_argument("--source-key", default=None,
                     help="ประมวลผลเฉพาะ source_key นี้ (เริ่มต้น=ทุก source)")
     args = ap.parse_args()
@@ -232,7 +225,8 @@ def main() -> int:
     plan = args.dry_run or os.environ.get("DRY_RUN", "").strip() == "1"
     summary = expire_and_resend(now_utc=args.now, dry_run=args.no_send, plan_only=plan,
                                 expiry_hours=args.expiry_hours,
-                                source_key=args.source_key)
+                                source_key=args.source_key,
+                                grace_minutes=args.grace_minutes)
     import json
     print(json.dumps(summary, ensure_ascii=False, indent=2))
     # 1 = มีการ์ดที่ resend ไม่สำเร็จ (ค้าง EXPIRED ต้องให้คนแก้) — scheduler จะเห็นว่าล้ม

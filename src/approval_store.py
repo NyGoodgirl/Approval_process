@@ -92,7 +92,7 @@ ACTION_RESPONDED = "RESPONDED"  # มีคนกด approve/reject
 
 # --- helpers ------------------------------------------------------------------
 
-# ระบบเก็บเวลา "เวลาไทย (ICT = UTC+7)" ลง DB (ไม่ใช่ UTC) — ดู docs/time_zone.md
+# ระบบเก็บเวลา "เวลาไทย (ICT = UTC+7)" ลง DB (ไม่ใช่ UTC) — ดู docs/system_overview.md หัวข้อ 10
 # ทั้ง Python now และ SQL DATEADD(HOUR, 7, SYSUTCDATETIME())+7 ต้องเป็น ICT ให้สม่ำเสมอ ไม่งั้นเทียบเพี้ยน
 _ICT = timezone(timedelta(hours=7))
 
@@ -119,6 +119,42 @@ def _to_db_dt(iso_or_dt: Any) -> Optional[datetime]:
     if iso_or_dt is None or iso_or_dt == "":
         return None
     return _parse_dt(iso_or_dt).astimezone(_ICT).replace(tzinfo=None)
+
+
+_CYCLE_CUTOFF_RE = re.compile(r"^(\d{4})-(\d{2})$")
+
+
+def cycle_cutoff(cycle_id: str) -> Optional[datetime]:
+    """First day of the month after the card's cycle, 00:00 Thai time (aware, ICT).
+
+    cycle '2026-11' -> 2026-12-01T00:00:00+07. A card must be decided before this
+    instant to be loaded by the monthly scan; from this instant a PENDING card has
+    missed its window. Returns None when cycle_id is not YYYY-MM (callers then
+    apply no cut-off rather than cutting wrongly).
+    """
+    m = _CYCLE_CUTOFF_RE.match((cycle_id or "").strip())
+    if not m:
+        return None
+    year, month = int(m.group(1)), int(m.group(2))
+    if not 1 <= month <= 12:
+        return None
+    if month == 12:
+        year, month = year + 1, 1
+    else:
+        month += 1
+    return datetime(year, month, 1, 0, 0, 0, tzinfo=_ICT)
+
+
+def clamp_expiry_to_cycle(now: datetime, expires_at: datetime, cycle_id: str) -> datetime:
+    """Limit a card's expires_at to the cycle cut-off, only when sending before the cut-off.
+
+    Sending at/after the cut-off (a manual resubmit once the month has rolled over) is
+    left alone, otherwise the card would expire the moment it is sent.
+    """
+    cutoff = cycle_cutoff(cycle_id)
+    if cutoff is not None and now < cutoff:
+        return min(expires_at, cutoff)
+    return expires_at
 
 
 def _t(value: Optional[str]) -> Optional[str]:

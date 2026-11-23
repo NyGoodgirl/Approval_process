@@ -141,13 +141,75 @@ def count_rows(snapshot_header_id: int, conn: Any = None,
             conn.close()
 
 
+def _wide_status_counts(cur, system: str, source_key: str, company: str,
+                        cycle: str, card_version: int) -> Dict[str, int]:
+    """Active / New Joiner / Resigned for a WIDE snapshot, derived from dates.
+
+    Month = the cycle month. Each person lands in exactly one bucket, in this order:
+      Resigned    SAP (has employment_status_text): status is not 'Active' and
+                  termination_date is in the month or empty.
+                  NON_SAP: termination_reason = 'Resignation' and termination_date in the month.
+      New Joiner  scg_hiring_date in the month
+      Active      hired before the month and not terminated before the month
+                  (SAP also needs employment_status_text = 'Active')
+    People terminated before the month are in no bucket; NON_SAP retirees whose date is
+    in or after the month still count as Active.
+    Returns {} when the cycle is malformed or the snapshot lacks the needed columns.
+    """
+    if not _CYCLE_RE.fullmatch(cycle or ""):
+        return {}
+    table = wl.snapshot_table(system)
+    have = set(wl.table_columns(cur, table))
+    if not {"scg_hiring_date", "termination_date", "termination_reason"} <= have:
+        return {}
+    year, month = int(cycle[:4]), int(cycle[5:7])
+    start = f"{year:04d}-{month:02d}-01"
+    nxt = f"{year + (month == 12):04d}-{(month % 12) + 1:02d}-01"
+    # CASE gives 0/1 even when a column is NULL (NOT of NULL would drop the row)
+    if "employment_status_text" in have:
+        # SAP: anyone whose status is not 'Active' has left. Count them when the exit
+        # date is in the month, or when SAP gave no exit date at all.
+        resigned = ("(CASE WHEN s.employment_status_text IS NOT NULL "
+                    "AND LTRIM(RTRIM(s.employment_status_text)) <> N'Active' "
+                    "AND (s.termination_date IS NULL "
+                    "     OR (s.termination_date >= ? AND s.termination_date < ?)) "
+                    "THEN 1 ELSE 0 END) = 1")
+        active_extra = ("AND s.employment_status_text IS NOT NULL "
+                        "AND LTRIM(RTRIM(s.employment_status_text)) = N'Active' ")
+    else:
+        # NON_SAP: no status column, so use the exit reason and date
+        resigned = ("(CASE WHEN s.termination_reason = N'Resignation' "
+                    "AND s.termination_date >= ? AND s.termination_date < ? THEN 1 ELSE 0 END) = 1")
+        active_extra = ""
+    cur.execute(
+        "SELECT "
+        f" SUM(CASE WHEN {resigned} THEN 1 ELSE 0 END), "
+        f" SUM(CASE WHEN NOT ({resigned}) AND s.scg_hiring_date >= ? AND s.scg_hiring_date < ? "
+        "          THEN 1 ELSE 0 END), "
+        f" SUM(CASE WHEN NOT ({resigned}) AND s.scg_hiring_date < ? "
+        "          AND (s.termination_date IS NULL OR s.termination_date >= ?) "
+        f"          {active_extra}THEN 1 ELSE 0 END) "
+        f"FROM {table} s WHERE s.cycle_id = ? AND s.source_key = ? {_COLL} "
+        f"AND s.company_code = ? {_COLL} AND s.card_version = ?",
+        start, nxt,              # Resigned: termination in month
+        start, nxt, start, nxt,  # New Joiner: NOT resigned, hired in month
+        start, nxt, start, start,  # Active: NOT resigned, hired before month, not terminated before
+        cycle, source_key, company, int(card_version))
+    r = cur.fetchone()
+    if r is None:
+        return {}
+    resigned_n, new_n, active_n = (int(x or 0) for x in r)
+    return {"Active": active_n, "New Joiner": new_n, "Resigned": resigned_n}
+
+
 def summary_by_status(source_key: str, company: str, cycle: str, card_version: int,
                       conn: Any = None) -> Dict[str, int]:
     """Count records by status from the snapshot, for display on the card.
 
     Reads the snapshot, not live ODS, so it stays consistent with record_count.
     Returns {status: count}, or {} when there is no snapshot.
-    A WIDE source has no status column, so it returns {} (the card shows only the total).
+    A WIDE source has no status column, so the three statuses are derived from dates
+    (see _wide_status_counts). It returns {} if the cycle or columns are unusable.
     """
     own = conn is None
     if own:
@@ -156,7 +218,8 @@ def summary_by_status(source_key: str, company: str, cycle: str, card_version: i
         cur = conn.cursor()
         cfg = wl.get_source_cfg(cur, _t(source_key))
         if cfg is not None and cfg["layout"] == "WIDE":
-            return {}
+            return _wide_status_counts(cur, cfg["source_system"], _t(source_key),
+                                       _t(company), cycle, card_version)
         cur.execute(
             f"SELECT COALESCE(record_status, N'(NULL)') AS st, COUNT(*) AS n "
             f"FROM {_ROWS} WHERE cycle_id = ? AND source_key = ? {_COLL} "

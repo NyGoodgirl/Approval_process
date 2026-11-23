@@ -42,7 +42,7 @@
 
 | สคริปต์ | checks | พิสูจน์อะไร | ข้อมูล / cleanup / ผลกระทบ |
 |---|---|---|---|
-| `tests/test_expire_cutoff_unit.py` | 9 | `_cycle_cutoff` (cycle `YYYY-MM` -> 00:00 ICT วันที่ 1 เดือนถัดไป, ธ.ค. ข้ามปี, cycle ผิดรูปแบบคืน `None`); ก่อนเส้นตัด EXPIRED แล้ว resend; ตั้งแต่เส้นตัด EXPIRED ค้างไม่ resend; ตรงเส้นตัดพอดีนับเป็น lapse; ยังไม่หมดอายุไม่แตะ | ใช้ connection/store ปลอม + `send_card` ปลอม **ไม่แตะ DB ไม่ใช้ network** ไม่มีอะไรต้อง cleanup. อยู่นอก `_run_all.py` |
+| `tests/test_expire_cutoff_unit.py` | 20 (รวม grace 60 นาที, clamp `expires_at` ตามเส้นตัด, `mark_decision` หลังเส้นตัดได้ EXPIRED, คำเตือนอายุสั้น) | `_cycle_cutoff` (cycle `YYYY-MM` -> 00:00 ICT วันที่ 1 เดือนถัดไป, ธ.ค. ข้ามปี, cycle ผิดรูปแบบคืน `None`); ก่อนเส้นตัด EXPIRED แล้ว resend; ตั้งแต่เส้นตัด EXPIRED ค้างไม่ resend; ตรงเส้นตัดพอดีนับเป็น lapse; ยังไม่หมดอายุไม่แตะ | ใช้ connection/store ปลอม + `send_card` ปลอม **ไม่แตะ DB ไม่ใช้ network** ไม่มีอะไรต้อง cleanup. อยู่นอก `_run_all.py` |
 | `tests/smoke_schema.py` | 4 | constraint ของ `source_registry`: `source_key` ที่มี space ท้ายถูกปฏิเสธ, `AB01` กับ `ab01` เป็นคนละ key (collation CS), `status` นอก CHECK ถูกปฏิเสธ, `source_system` นอก `NON_SAP`/`SAP` ถูกปฏิเสธ | เขียน/ลบแถว `source_registry` ที่ key ขึ้นต้น `__smoke` ลบท้ายสุด. อยู่นอก `_run_all.py` |
 
 ---
@@ -91,7 +91,7 @@
 | ขั้น | checks |
 |---|---|
 | ลงทะเบียน source `layout=WIDE` + rule | view มี >= 3 แถว |
-| clone ตอนส่งการ์ด (A) | จำนวนแถว snapshot = จำนวนแถว `hr`; `count_rows` = header; `summary_by_status` ว่างสำหรับ WIDE; clone ซ้ำ = `ALREADY_EXISTS` |
+| clone ตอนส่งการ์ด (A) | จำนวนแถว snapshot = จำนวนแถว `hr`; `count_rows` = header; `summary_by_status` ของ WIDE ได้ Active/New Joiner/Resigned (ไม่ว่างแล้ว); clone ซ้ำ = `ALREADY_EXISTS` |
 | merge A | `LOADED` insert ทุกแถว; target มี ACTIVE 1 แถวต่อพนักงาน; คอลัมน์ข้อมูลถูกคัดลอก (ไม่ใช่แค่ key); merge ซ้ำไม่เปลี่ยน (0/0/0) |
 | clone B แล้วแก้ **ที่สำเนา snapshot** (ไม่แตะ `hr`): แก้ 1, ลบ 1, เพิ่ม 1 | merge B: `LOADED`, inserted 2 (เวอร์ชันใหม่ + พนักงานใหม่), updated 1 (ปิดเวอร์ชันเก่า), deleted 1; แถว DELETED เก็บข้อมูลพนักงาน; ประวัติ `is_active=0` = 2; ไม่มี active ซ้ำ |
 | export | `sharepoint_export._read_snapshot_rows` อ่านจาก snapshot ได้ครบแถว และจำนวนคอลัมน์ = `company_code` + คอลัมน์ข้อมูลที่ไม่ถูกซ่อน |
