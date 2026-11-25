@@ -5,6 +5,7 @@
 > หลังจากนั้น `HR_POSITION` ถูกเลิกใช้ (`source_registry.active=0`, rule ปิดทั้งหมด) และระบบย้ายไปโครงสร้าง WIDE
 > คำสั่ง `--source-key HR_POSITION` ในตารางข้างล่างจึงรันซ้ำไม่ได้แล้ว. พฤติกรรมปัจจุบันของแต่ละ flow ดู `docs/flow_reference.md`
 > และลำดับทดสอบที่รันซ้ำได้ ดู `sandbox/TEST_LADDER.md`. ที่ไหนที่ผลในอดีตต่างจากโค้ดปัจจุบัน มีหมายเหตุ **[ปัจจุบัน]** กำกับ
+> **หมายเหตุ:** ต่อมาลบ `escalate_to_admin.py` และคอลัมน์ `approval_status.escalated_at` ออกแล้ว ผลที่อ้างถึงสองอย่างนี้ในตารางข้างล่างเป็นบันทึกในอดีตเท่านั้น
 
 เอกสารที่เกี่ยวข้อง: `docs/callback_tunnel_setup.md` (วิธีเปิด callback + ngrok, การตรวจสิทธิ์ผู้กด),
 `docs/flow_reference.md` (อธิบายแต่ละ flow), `sandbox/TEST_LADDER.md` (ลำดับทดสอบ)
@@ -108,7 +109,7 @@ source `HR_POSITION` ไม่ active และทุก rule ปิด; ไม�
 
 **[ปัจจุบัน]** ตรวจซ้ำแบบอ่านอย่างเดียวเมื่อ 2026-11-19: ยังมีการ์ดจากการทดสอบรอบถัดมาค้างอยู่ (`NON_SAP_UPPC:6590` และ `SAP_0250:0250` รอบ `2026-12` เป็น `APPROVED`/`LOADED`; `SAP_0250:0250` รอบ `2027-01` `APPROVED` ยังไม่โหลด และรอบ `2027-02` `EXPIRED`) กับตาราง `dbo.NON_SAP_202611`, `dbo.SAP_202611`, `dbo.NON_SAP_202612`, `dbo.SAP_202612` — ห้ามลบด้วยสคริปต์ล้างข้อมูลทดสอบโดยไม่ตรวจก่อน (ดู `sandbox/TEST_LADDER.md` หัวข้อ 0)
 
-**[ปัจจุบัน]** ข้อมูลทดสอบ WIDE ที่มีอยู่ใน DB ตอนตรวจ (read-only): การ์ด `NON_SAP_UPPC:6590` รอบ `2026-11` เป็น `APPROVED` `card_version` 3 (`responder_role = ADMIN`, `escalated_at` มีค่า, `load_status = LOADED`)
+**[ปัจจุบัน]** ข้อมูลทดสอบ WIDE ที่มีอยู่ใน DB ตอนตรวจ (read-only): การ์ด `NON_SAP_UPPC:6590` รอบ `2026-11` เป็น `APPROVED` `card_version` 3 (`responder_role = ADMIN`, `load_status = LOADED`)
 และมี snapshot header ของรอบนี้ 3 เวอร์ชัน (111 แถวต่อเวอร์ชัน) — เป็นข้อมูลที่ `sandbox/_verify_excel_export.py` อ่าน (ห้ามลบ snapshot รอบ `2026-11` ของ `NON_SAP_UPPC/6590`; retention ลบได้เมื่ออายุเกิน 365 วัน).
 ณ เวลาที่ตรวจ `approval.routing_rule` ทุกแถวมี `active = 0` (รวม `NON_SAP_UPPC` และ `SAP_*`) จึงยังไม่มีบริษัทใดถูกส่งการ์ดโดย `send_monthly` จนกว่า sync จะตั้ง `Active = Yes` จาก List
 (sync เขียนค่า `Active` จาก List ทับ DB ทุกวัน); แถว `HR_POSITION/DEMO9` ที่ค้างมาจาก `sandbox/demo_snapshot_keep.py` ล้างด้วย `sandbox/cleanup_demo9.py`

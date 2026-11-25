@@ -1,16 +1,18 @@
 <#
 .SYNOPSIS
-  ลงทะเบียน (หรือถอน) Windows Scheduled Tasks ของระบบ approval (5 งาน)
+  ลงทะเบียน (หรือถอน) Windows Scheduled Tasks ของระบบ approval (4 งาน + retention แบบเลือกเปิด)
 
 .DESCRIPTION
-  สร้าง 5 task:
+  สร้าง 4 task หลัก (และ ApprovalRetentionDaily เฉพาะเมื่อใส่ -EnableRetention):
     0) ApprovalSyncConfigDaily    — sync SharePoint List → routing_rule   ทุกวัน 05:30
     0b) ApprovalSendMonthly       — send_monthly ส่งการ์ดใบแรกของรอบ     วันที่ 25 06:30
     1) ApprovalExpireResendDaily  — รัน run_daily_expire.ps1     ทุกวัน 06:00
     2) ApprovalUnifiedMonthly     — รัน run_monthly_unified.ps1  วันที่ 1 ของเดือน 03:00
        (scan APPROVED → merge ทุก source เข้า non_sap_target → ปิดบริษัท → snapshot)
-    3) ApprovalRetentionDaily     — รัน run_daily_retention.ps1  ทุกวัน 04:00
-       (ล้าง append-only tables ให้เหลือ 1 ปี — scan_load_log + approval_log)
+    3) ApprovalRetentionDaily     — รัน run_daily_retention.ps1  ทุกวัน 04:00   [ปิดไว้เป็นค่าเริ่มต้น]
+       (ล้าง append-only tables ให้เหลือ 1 ปี — scan_load_log + approval_log + snapshot ของคำขอที่จบแล้ว)
+       ยังไม่ผ่านการทดสอบ จึงไม่ลงทะเบียนถ้าไม่ใส่ -EnableRetention และถ้ามี task นี้ค้างอยู่
+       จะถอนออกให้ (ข้อมูลไม่ถูกลบ) ดู docs/design_retention.md
   idempotent: ถ้ามี task ชื่อเดิมอยู่ -> ถอนก่อนแล้วสร้างใหม่
   path ทั้งหมด resolve จากตำแหน่งสคริปต์ (ไม่พึ่ง cwd)
 
@@ -24,6 +26,9 @@
 
 .PARAMETER Unregister
   ถอน task ทั้งหมดออก (ไม่สร้างใหม่)
+.PARAMETER EnableRetention
+  ลงทะเบียน ApprovalRetentionDaily ด้วย (ค่าเริ่มต้น: ไม่ลงทะเบียน เพราะ retention ยังไม่ผ่านการทดสอบ
+  และจะลบข้อมูลจริง ควรลอง run_daily_retention.ps1 -DryRun ก่อน)
 
 .PARAMETER ExpireTime
   เวลารัน expire รายวัน (default 06:00)
@@ -47,6 +52,7 @@
 [CmdletBinding()]
 param(
     [switch]$Unregister,
+    [switch]$EnableRetention,         # ลงทะเบียน ApprovalRetentionDaily ด้วย (ค่าเริ่มต้น = ปิด ยังไม่ได้ทดสอบ)
     [string]$SyncConfigTime = "05:30", # sync approver config จาก SharePoint (ก่อน expire/resend)
     [string]$SendTime    = "06:30",   # ส่งการ์ดใบแรกของรอบ (หลัง sync 05:30)
     [int]$SendDay        = 25,        # วันที่ของเดือนที่ส่งการ์ดใบแรก (รอบ = เดือนนั้น)
@@ -98,7 +104,7 @@ if (-not (Test-Path $SyncConfigWrap)) { Write-Error "ไม่พบ $SyncConfig
 if (-not (Test-Path $SendWrap))      { Write-Error "ไม่พบ $SendWrap";      exit 1 }
 if (-not (Test-Path $ExpireWrap))    { Write-Error "ไม่พบ $ExpireWrap";    exit 1 }
 if (-not (Test-Path $UnifiedWrap))   { Write-Error "ไม่พบ $UnifiedWrap";   exit 1 }
-if (-not (Test-Path $RetentionWrap)) { Write-Error "ไม่พบ $RetentionWrap"; exit 1 }
+if ($EnableRetention -and -not (Test-Path $RetentionWrap)) { Write-Error "ไม่พบ $RetentionWrap"; exit 1 }
 
 # legacy: ถ้ามี task scan / escalate เดิมค้างอยู่ ถอนออก (ไม่ลงทะเบียนใหม่)
 Remove-TaskIfExists $TaskScan
@@ -169,7 +175,10 @@ Register-ScheduledTask -TaskName $TaskUnified -Action $ActionUnified `
 Write-Host "ลงทะเบียน: $TaskUnified (วันที่ $UnifiedDay ของเดือน $UnifiedTime)"
 
 # --- 3) daily retention (ล้าง append-only tables ให้เหลือ 1 ปี) ---
+# ปิดไว้เป็นค่าเริ่มต้น (ยังไม่ผ่านการทดสอบ) ลงทะเบียนเมื่อใส่ -EnableRetention เท่านั้น
+# ไม่ใส่ = ถอน task เดิมที่อาจค้างอยู่ (Remove-TaskIfExists) แล้วข้าม
 Remove-TaskIfExists $TaskRetention
+if ($EnableRetention) {
 $ActionRetention = New-ScheduledTaskAction -Execute "powershell.exe" `
     -Argument ("-NoProfile -ExecutionPolicy Bypass -File `"{0}`"" -f $RetentionWrap)
 $TriggerRetention = New-ScheduledTaskTrigger -Daily -At $RetentionTime
@@ -179,7 +188,11 @@ Register-ScheduledTask -TaskName $TaskRetention -Action $ActionRetention `
     -Trigger $TriggerRetention -Settings $SettingsRetention -User $User -RunLevel Limited `
     -Description "Retention: ล้าง scan_load_log + approval_log ให้เหลือ 1 ปี ทุกวัน" | Out-Null
 Write-Host "ลงทะเบียน: $TaskRetention (ทุกวัน $RetentionTime)"
-
+} else {
+    Write-Host "ข้าม: $TaskRetention (ปิดไว้ ยังไม่ผ่านการทดสอบ — ใส่ -EnableRetention เมื่อพร้อมเปิดใช้)"
+}
 Write-Host ""
-Write-Host "เสร็จ. ตรวจได้ด้วย: Get-ScheduledTask -TaskName $TaskSyncConfig,$TaskSend,$TaskExpire,$TaskUnified,$TaskRetention"
+$Registered = @($TaskSyncConfig, $TaskSend, $TaskExpire, $TaskUnified)
+if ($EnableRetention) { $Registered += $TaskRetention }
+Write-Host ("เสร็จ. ตรวจได้ด้วย: Get-ScheduledTask -TaskName " + ($Registered -join ","))
 Write-Host "ดู log ที่: $ScriptDir\logs"

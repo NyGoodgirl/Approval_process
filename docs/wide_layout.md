@@ -71,7 +71,7 @@ merge อ่านจาก snapshot เสมอ ไม่อ่าน `hr` ส
 3. แถวที่หายจาก snapshot: ปิดของเดิมแล้วเพิ่มแถว DELETED
 
 guard ก่อนเริ่ม (ผลที่ล้มไม่แตะ target): cycle เก่ากว่า `last_cycle_id`, ไม่มี header/จำนวนแถวไม่ตรง `row_count`, key เป็น NULL หรือซ้ำ, ลบเกินเกณฑ์
-(> `SCAN_DELETE_MIN` แถว (default 10) **และ** > `source_registry.delete_threshold_pct` หรือ `SCAN_DELETE_PCT` (default 20%) ของแถว active) — รายละเอียดใน `docs/design_scan_load.md`
+(> `SCAN_DELETE_MIN` แถว (default 10) **และ** > `SCAN_DELETE_PCT` (default 20%) ของแถว active) — รายละเอียดใน `docs/design_scan_load.md`
 
 `row_hash` คำนวณจากคอลัมน์ข้อมูลทั้งหมดตามลำดับ แบ่งเป็นก้อนละ 100 คอลัมน์ (`CONCAT` รับได้ไม่เกิน 254 อาร์กิวเมนต์)
 แต่ละก้อนขึ้นต้นด้วย `CONVERT(NVARCHAR(MAX), N'')` กันตัดที่ 4000 ตัวอักษร ค่า NULL แทนด้วย `<NULL>` คั่นด้วย `NCHAR(31)`
@@ -225,7 +225,7 @@ py scripts/sp_add_company_row.py --company 0999 --owner owner@example.com   # �
    WHERE source_key = 'SAP_0999' AND routing_value = '0999';
    ```
 2. `scan_unified` ของรอบนั้น (หรือ `py src/unified_load.py --closures --cycle 2027-01`) มาร์คทุกแถวเป็น DELETED และบันทึกผล `CLOSED`
-   (ข้าม guard `delete_threshold_pct` เพราะตั้งใจลบทั้งบริษัท) และตั้งแต่รอบนั้น `send_monthly` ข้ามบริษัทนี้
+   (ข้าม guard ลบจำนวนมากเพราะตั้งใจลบทั้งบริษัท) และตั้งแต่รอบนั้น `send_monthly` ข้ามบริษัทนี้
 3. หลังผล `CLOSED` แล้วจึงตั้ง `Active = No` ใน List เพื่อเก็บให้เรียบร้อย
 
 ข้อควรระวัง

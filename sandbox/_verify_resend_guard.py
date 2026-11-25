@@ -60,7 +60,7 @@ def main() -> None:
             bad("first_send_insert", str(row))
 
         # 2) จำลอง 'decision เปลี่ยน version' : set เป็น APPROVED cv=1 ตรง ๆ
-        #    (ในระบบจริง mark_decision ทำ ไม่เปลี่ยน version แต่ escalate/decision
+        #    (ในระบบจริง mark_decision ทำ ไม่เปลี่ยน version แต่ decision/resend อื่น
         #     อาจทำ row ไม่อยู่ที่ version ที่ caller คาด — เราจำลองด้วย expected ผิด)
         cur.execute(
             f"UPDATE {_TABLE} SET status='APPROVED', responded_by='owner@example.com', "

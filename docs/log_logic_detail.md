@@ -7,7 +7,7 @@
 > `sql/target_hr_position.sql` + `sql/migrate_scan_load_log_*.sql` (`scan_load_log`), `sql/ops_freshness.sql` (`ops.*`),
 > `sql/migrate_routing_rule_history.sql`, `sql/approval_snapshot.sql`
 > ที่มา (ลอจิก): `src/approval_store.py`, `src/audit_store.py`, `src/callback_app.py`, `src/send_card.py`,
-> `src/expire_and_resend.py`, `src/resubmit_card.py`, `src/escalate_to_admin.py` (legacy), `src/scan_unified.py`, `src/unified_load.py`,
+> `src/expire_and_resend.py`, `src/resubmit_card.py`, `src/scan_unified.py`, `src/unified_load.py`,
 > `src/snapshot_unified.py`, `src/sync_routing_from_sharepoint.py`
 >
 > เวลาทุกคอลัมน์ในตารางเหล่านี้เก็บเป็นเวลาไทย (ICT, UTC+7)
@@ -36,7 +36,7 @@
 | คอลัมน์ | ค่า |
 |---|---|
 | `status` | `PENDING`, `APPROVED`, `REJECTED`, `EXPIRED` (flow ยกเลิกถูกถอดแล้ว) |
-| `action` | `SENT` (ส่งครั้งแรก), `RESEND` (resend / resubmit / manual resend; escalate เดิมเลิกใช้), `EXPIRED`, `RESPONDED` |
+| `action` | `SENT` (ส่งครั้งแรก), `RESEND` (resend / resubmit / manual resend), `EXPIRED`, `RESPONDED` |
 | `load_status` | NULL (ยังไม่เกี่ยวกับการโหลด), `LOADED`, `SUPERSEDED`, `SKIPPED_EMPTY_SOURCE`, `SKIPPED_OLDER_CYCLE` (สถานะสุดท้าย ไม่นับ fail), `FAILED` |
 | `sent_to` | NULL (ไม่ได้ส่ง เช่น `--no-send`), `OWNER,ADMIN`, `OWNER`, `ADMIN` (CHECK `CK_approval_status_sent_to`) |
 | `responder_role` | `OWNER`, `ADMIN` (NULL = ยังไม่มีใครกด) |
@@ -47,17 +47,15 @@
 | ตอน | โดย | ทำอะไรกับแถว |
 |---|---|---|
 | ส่งครั้งแรก | `register_send` (หลังยิง Power Automate สำเร็จ) | **INSERT** `status = PENDING`, `card_version = 1`, `resend_count = 0`, `waiting` = UPN ของ owner, `action = SENT`, `event_id` = event ของผู้รับคนแรกที่ PA รับการ์ดจริง (`--no-send` = คนแรกในรายชื่อ), `sent_to` = บทบาทที่ PA รับจริง แล้วเติม `company_name` จาก `routing_rule` |
-| resend หลังหมดอายุ (escalate เลิกใช้) | `register_send` ที่เรียกจาก `send_card` | **UPDATE ทับ**: `status = PENDING`, `card_version` ใหม่, `event_id`, `notified_at`, `expires_at`, `record_count`, `resend_count + 1`, ล้าง `responded_at` / `responded_by` / `responder_role` / `load_status` / `loaded_at`, `waiting` = owner, `action = RESEND` `escalated_at` ล้างเป็น NULL guard: ต้องยังเป็น `card_version` + `status` ที่ caller mark ไว้ (EXPIRED สำหรับ resend) ไม่ตรง = `RaceLostError` ไม่เขียนทับ |
+| resend หลังหมดอายุ | `register_send` ที่เรียกจาก `send_card` | **UPDATE ทับ**: `status = PENDING`, `card_version` ใหม่, `event_id`, `notified_at`, `expires_at`, `record_count`, `resend_count + 1`, ล้าง `responded_at` / `responded_by` / `responder_role` / `load_status` / `loaded_at`, `waiting` = owner, `action = RESEND` guard: ต้องยังเป็น `card_version` + `status` ที่ caller mark ไว้ (EXPIRED สำหรับ resend) ไม่ตรง = `RaceLostError` ไม่เขียนทับ |
 | resubmit (REJECTED / EXPIRED) | `src/resubmit_card.py` → `send_card` → `register_send` | UPDATE ทับแบบเดียวกัน (`card_version + 1`, `status = PENDING`, `resend_count + 1`, `action = RESEND`, ล้าง `responder_role` / `responded_by` / `load_status`) guard ด้วย status+version เดิม ไม่ตรง = `RACE_LOST` (ไม่เขียน) ผู้ดูแลสั่งมือเท่านั้น |
-| manual resend (การ์ดยัง PENDING) | `bump_for_manual_resend` | UPDATE `card_version + 1`, `resend_count + 1`, ล้าง `responded_*`, `responder_role`, `load_status`, `loaded_at`, `escalated_at`, `action = RESEND` ก่อนส่งการ์ดใหม่ guard: ต้อง PENDING + version ตรง |
+| manual resend (การ์ดยัง PENDING) | `bump_for_manual_resend` | UPDATE `card_version + 1`, `resend_count + 1`, ล้าง `responded_*`, `responder_role`, `load_status`, `loaded_at`, `action = RESEND` ก่อนส่งการ์ดใหม่ guard: ต้อง PENDING + version ตรง |
 | กด Approve/Reject | `mark_decision` (callback) | **conditional UPDATE** `WHERE status = PENDING AND card_version = ? AND (expires_at IS NULL OR expires_at > responded_at)` ผ่าน: `status` = APPROVED/REJECTED, `responded_by`, `responded_at`, `responder_role`, `waiting = NULL`, `action = RESPONDED` ไม่ผ่านคืน `STALE_CARD` / `NOT_PENDING` / `EXPIRED` โดยไม่เปลี่ยนแถว |
 | หมดอายุ | `mark_expired` | conditional UPDATE `WHERE status = PENDING AND card_version = ?` → `EXPIRED`, `waiting = NULL`, `action = EXPIRED` |
-| escalate (legacy ใช้มือเท่านั้น ไม่มี job) | `mark_escalated` | conditional UPDATE `escalated_at = now` `WHERE status = PENDING AND card_version = ? AND escalated_at IS NULL` (เท่านั้น ยังไม่เปลี่ยน card_version/action) แล้ว `send_card` ส่งการ์ด admin-only ที่ `card_version + 1` และ `register_send` ทับแถว |
 | scan วันที่ 1 | `scan_unified._set_load_status` | UPDATE `load_status` (`LOADED` ใส่ `loaded_at` ด้วย) |
 
 หมายเหตุ
-- (legacy) `mark_escalated` ตั้ง `escalated_at` ก่อนส่งการ์ด ถ้าส่งไม่สำเร็จ แถวคง `escalated_at` ไว้ (job จะไม่ escalate ซ้ำ) และบันทึก error ใน output ของ job
-- escalate ส่งการ์ด **เฉพาะ admin** ที่ `card_version + 1` การ์ด owner ใบเดิม (version เดิม) จึงเป็น `STALE_CARD` เมื่อกด จึงเลิกใช้ ส่วน resend หลังหมดอายุ, `resubmit_card` และ `send_monthly` ส่งหา owner และ admin พร้อมกัน
+- escalate (ส่งการ์ด **เฉพาะ admin** ที่ `card_version + 1`) เลิกใช้และลบแล้ว เพราะการ์ด owner ใบเดิมจะเป็น `STALE_CARD` เมื่อกด ส่วน resend หลังหมดอายุ, `resubmit_card` และ `send_monthly` ส่งหา owner และ admin พร้อมกัน
 - `register_send` (resend / resubmit) และ `bump_for_manual_resend` ล้าง `responder_role` ทุกครั้ง การ์ด PENDING ใหม่จึงไม่แสดง role ของผู้กดรอบก่อน (ใครกดเก็บไว้ใน `approval_log`)
 
 ## 1.3 แต่ละคอลัมน์
@@ -81,9 +79,8 @@
 | `routing_value` | send | รหัสบริษัท (scope ของ merge) |
 | `source_table` | send | `source_registry.source_table` |
 | `resend_count` | resend (+1) | ส่งซ้ำกี่ครั้ง |
-| `escalated_at` | escalate (legacy) | ถูก escalate ให้ admin เมื่อไร; ยังอยู่ใน schema แต่ไม่มี job ตั้งเวลาเขียนแล้ว |
 | `responder_role` | callback | OWNER / ADMIN ผู้กดจริง |
-| `waiting` | send / resend | UPN ของ owner เมื่อการ์ดเป็น PENDING (NULL เมื่อจบแล้ว) (escalate เดิมก็ยังเป็น owner) |
+| `waiting` | send / resend | UPN ของ owner เมื่อการ์ดเป็น PENDING (NULL เมื่อจบแล้ว) |
 | `action` | ทุก transition | เหตุการณ์ล่าสุด |
 | `load_status` | scan | ผลการโหลดเข้า target (`SKIPPED_OLDER_CYCLE` เมื่อ merge ได้ `REJECTED_OLDER_CYCLE`) |
 | `loaded_at` | scan | โหลดเข้า target เมื่อไร (เมื่อ `LOADED`) |
@@ -207,7 +204,7 @@ claim มาก่อน stamp เสมอ
 | `FAILED_NO_SNAPSHOT` | merge | ไม่มี header ของ `card_version` ที่อนุมัติ |
 | `FAILED_SNAPSHOT_INCOMPLETE` | merge | จำนวนแถวจริง ≠ `header.row_count` |
 | `FAILED_DQ` | merge | key NULL / ซ้ำใน snapshot |
-| `FAILED_DELETE_THRESHOLD` | merge | จะลบเกิน `SCAN_DELETE_PCT` / `SCAN_DELETE_MIN` หรือ `source_registry.delete_threshold_pct` |
+| `FAILED_DELETE_THRESHOLD` | merge | จะลบเกิน `SCAN_DELETE_PCT` / `SCAN_DELETE_MIN` |
 | `FAILED_LOCK` | merge | ขอ applock `NSMERGE_<source>_<company>` ไม่ได้ |
 | `FAILED_EXCEPTION` | merge | exception (rollback แล้ว) |
 | `SNAPSHOT` | snapshot รายเดือน | ถ่ายสำเร็จ |

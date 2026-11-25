@@ -69,7 +69,7 @@ _STATUS_COLUMNS = (
     "event_id", "notified_at", "expires_at", "responded_at",
     "responded_by", "record_count", "target_table",
     "source_key", "routing_value", "source_table",
-    "resend_count", "escalated_at", "responder_role", "updated_at",
+    "resend_count", "responder_role", "updated_at",
     # คอลัมน์สำหรับสถานะการโหลดเข้า target
     "loaded_at", "load_status",
     # รอใครกดอยู่ (snapshot ตอนส่งการ์ด; NULL เมื่อไม่ใช่ PENDING)
@@ -83,9 +83,9 @@ _STATUS_COLUMNS = (
 # ค่าที่ sent_to รับได้ (บทบาทของผู้รับที่ Power Automate รับการ์ดจริง)
 _SENT_TO_VALUES = {"OWNER,ADMIN", "OWNER", "ADMIN"}
 
-# ค่าของคอลัมน์ action (escalate นับเป็น RESEND; ดู escalated_at ประกอบถ้าต้องแยก)
+# ค่าของคอลัมน์ action
 ACTION_SENT = "SENT"            # ส่งครั้งแรก
-ACTION_RESEND = "RESEND"        # ส่งซ้ำ: resend หลังหมดอายุ, manual resend, resubmit, escalate
+ACTION_RESEND = "RESEND"        # ส่งซ้ำ: resend หลังหมดอายุ, manual resend, resubmit
 ACTION_EXPIRED = "EXPIRED"      # หมดอายุ
 ACTION_RESPONDED = "RESPONDED"  # มีคนกด approve/reject
 
@@ -265,7 +265,6 @@ class ApprovalStatusStore:
         card_version: int, notified_at: Any, expires_at: Any,
         record_count: int, target_table: str, source_key: str = "",
         routing_value: str = "", source_table: str = "",
-        keep_escalation: bool = False,
         waiting: Optional[str] = None,
         expected_card_version: Optional[int] = None,
         expected_status: Optional[str] = None,
@@ -280,18 +279,12 @@ class ApprovalStatusStore:
         PENDING card is waiting on, independent of later routing_rule changes.
         Kept apart from responded_by, which only ever means who actually clicked.
 
-        keep_escalation=True keeps escalated_at on an existing row instead of
-        clearing it. The escalation job marks the row escalated and then calls
-        send_card, which routes here; without this flag that stamp would be wiped
-        right after it is set. A plain resend (expire→resend) leaves it False so
-        a fresh cycle starts clean.
 
         expected_card_version + expected_status guard the resend UPDATE so it
         only overwrites the row while it is still at that version AND status.
-        Resend/escalate first mark the row atomically at version N:
+        Resend first marks the row atomically at version N:
           - expire->resend: mark_expired -> row is EXPIRED vN  (expected_status=EXPIRED)
-          - escalate:       mark_escalated -> row stays PENDING vN (expected_status=PENDING)
-        then call send_card -> here. Without BOTH guards, a decision landing in
+        then calls send_card -> here. Without BOTH guards, a decision landing in
         the gap (owner approves the old card) would be silently overwritten back
         to PENDING and responded_* wiped -- a lost approval. Crucially
         mark_decision keeps card_version=N (only flips status to APPROVED), so a
@@ -331,9 +324,6 @@ class ApprovalStatusStore:
                 waiting_value, sent_to,
             )
         else:
-            # escalate: mark_escalated เพิ่งประทับ escalated_at มาก่อน send_card
-            # จึงต้องคงไว้ ไม่งั้น audit หาย + job escalate ซ้ำได้. resend ปกติล้างทิ้ง.
-            escalation_clause = "" if keep_escalation else "escalated_at = NULL, "
             # guard: เขียนทับเฉพาะถ้า row ยังอยู่ "version + status" ที่ caller mark มา.
             # ต้องเช็ก status ด้วย เพราะ mark_decision (approve/reject) ไม่ bump
             # card_version — ถ้า guard แค่ version, owner approve ที่ vN เดิมจะหลุด
@@ -355,7 +345,7 @@ class ApprovalStatusStore:
                 "responded_at = NULL, responded_by = NULL, responder_role = NULL, "
                 "load_status = NULL, loaded_at = NULL, "
                 f"waiting = ?, action = '{ACTION_RESEND}', sent_to = ?, "
-                f"{escalation_clause}updated_at = DATEADD(HOUR, 7, SYSUTCDATETIME()) "
+                "updated_at = DATEADD(HOUR, 7, SYSUTCDATETIME()) "
                 f"WHERE cycle_id = ? AND request_id = ?{guard_sql}",
                 *params, waiting_value, sent_to, cycle_id, request_id, *guard_params,
             )
@@ -442,43 +432,6 @@ class ApprovalStatusStore:
             "updated_at = DATEADD(HOUR, 7, SYSUTCDATETIME()) "
             "WHERE cycle_id = ? AND request_id = ? AND status = ? AND card_version = ?",
             STATUS_EXPIRED, _t(cycle_id), _t(request_id), STATUS_PENDING, int(card_version),
-        )
-        affected = cur.rowcount
-        self._conn.commit()
-        return affected > 0
-
-    # -- Escalation ส่งต่อให้ admin เมื่อ owner ยังไม่กด -------------------------
-
-    def list_pending_unescalated(self, source_key: Optional[str] = None) -> List[Dict[str, Any]]:
-        """PENDING rows that have not been escalated yet, for the escalation job."""
-        cur = self._conn.cursor()
-        if source_key is None:
-            cur.execute(
-                f"SELECT {', '.join(_STATUS_COLUMNS)} FROM {self._qualified} "
-                "WHERE status = ? AND escalated_at IS NULL",
-                STATUS_PENDING,
-            )
-        else:
-            cur.execute(
-                f"SELECT {', '.join(_STATUS_COLUMNS)} FROM {self._qualified} "
-                "WHERE status = ? AND escalated_at IS NULL AND source_key = ?",
-                STATUS_PENDING, _t(source_key),
-            )
-        return [dict(zip(_STATUS_COLUMNS, r)) for r in cur.fetchall()]
-
-    def mark_escalated(self, *, cycle_id: str, request_id: str, card_version: int) -> bool:
-        """Mark this card as escalated to admin, atomically, without escalating twice.
-
-        Requires it to still be PENDING, card_version to match, and not already
-        escalated. Returns True if marked, False if the job should skip it.
-        """
-        cur = self._conn.cursor()
-        cur.execute(
-            f"UPDATE {self._qualified} SET "
-            "escalated_at = DATEADD(HOUR, 7, SYSUTCDATETIME()), updated_at = DATEADD(HOUR, 7, SYSUTCDATETIME()) "
-            "WHERE cycle_id = ? AND request_id = ? AND status = ? AND card_version = ? "
-            "AND escalated_at IS NULL",
-            _t(cycle_id), _t(request_id), STATUS_PENDING, int(card_version),
         )
         affected = cur.rowcount
         self._conn.commit()
@@ -578,7 +531,7 @@ class ApprovalStatusStore:
             "responded_at = NULL, responded_by = NULL, responder_role = NULL, "
             "load_status = NULL, loaded_at = NULL, "
             f"waiting = ?, action = '{ACTION_RESEND}', "
-            "escalated_at = NULL, updated_at = DATEADD(HOUR, 7, SYSUTCDATETIME()) "
+            "updated_at = DATEADD(HOUR, 7, SYSUTCDATETIME()) "
             "WHERE cycle_id = ? AND request_id = ? AND status = ? AND card_version = ?",
             STATUS_PENDING, next_version, event_id, _to_db_dt(notified_at),
             _to_db_dt(expires_at), int(record_count), target_table,
@@ -613,7 +566,7 @@ class ApprovalStatusStore:
         card_version, with a row-count check, so it never races a decision or
         an expire happening at the same instant: if the card was just approved,
         rejected, expired, or already bumped, the bump is refused and nothing
-        changes. responded/load/escalation are cleared like a resend,
+        changes. responded/load fields are cleared like a resend,
         and resend_count is incremented. The caller then sends a fresh card
         (new event_id) at the returned card_version.
 
@@ -630,7 +583,7 @@ class ApprovalStatusStore:
                     "current_status": current["status"],
                     "current_card_version": int(current["card_version"])}
         if int(card_version) != int(current["card_version"]):
-            # มีใบใหม่กว่าถูก resend/escalate ไปแล้ว -> ใบที่ขอ resend เป็น stale
+            # มีใบใหม่กว่าถูก resend ไปแล้ว -> ใบที่ขอ resend เป็น stale
             return {"ok": False, "reason": "STALE_CARD",
                     "current_status": current["status"],
                     "current_card_version": int(current["card_version"])}
@@ -643,7 +596,7 @@ class ApprovalStatusStore:
             "card_version = ?, resend_count = ISNULL(resend_count, 0) + 1, "
             "responded_at = NULL, responded_by = NULL, "
             "responder_role = NULL, load_status = NULL, "
-            "loaded_at = NULL, escalated_at = NULL, "
+            "loaded_at = NULL, "
             f"action = '{ACTION_RESEND}', updated_at = DATEADD(HOUR, 7, SYSUTCDATETIME()) "
             "WHERE cycle_id = ? AND request_id = ? AND status = ? AND card_version = ?",
             next_version, cycle_id, request_id, STATUS_PENDING, int(card_version),

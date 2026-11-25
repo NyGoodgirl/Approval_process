@@ -1,22 +1,22 @@
 # Scheduler — รันระบบ approval อัตโนมัติ (Windows Task Scheduler)
 
-ลงทะเบียน **5 task** ด้วย `register_tasks.ps1` แต่ละ task เรียก wrapper `.ps1` ในโฟลเดอร์นี้ และ wrapper เรียก Python ใน `src/`.
+ลงทะเบียน **4 task** (+ retention แบบเลือกเปิด) ด้วย `register_tasks.ps1` แต่ละ task เรียก wrapper `.ps1` ในโฟลเดอร์นี้ และ wrapper เรียก Python ใน `src/`.
 เวลาทั้งหมดคือเวลาของเครื่องที่ลงทะเบียน task (ออกแบบให้เป็นเวลาไทย). Task ใช้ `StartWhenAvailable` (ถ้าเครื่องปิดตอนถึงเวลา จะรันเมื่อเปิดเครื่อง).
 
-## 5 task
+## 4 task (+ retention ปิดไว้)
 
 | Task (ชื่อใน Task Scheduler) | เวลา | wrapper | Python ที่รัน | ทำอะไร | timeout ของ task |
 |---|---|---|---|---|---|
 | `ApprovalUnifiedMonthly` | **วันที่ 1 ของเดือน 03:00** | `run_monthly_unified.ps1` | `src/scan_unified.py --cycle <เดือนก่อนหน้า>` | โหลดการ์ด APPROVED ของรอบเข้า `non_sap_target`/`sap_target` → ปิดบริษัทที่ถึงรอบ → snapshot `NON_SAP_<yyyyMM>` / `SAP_<yyyyMM>` | 3 ชม. |
-| `ApprovalRetentionDaily` | ทุกวัน 04:00 | `run_daily_retention.ps1` | `src/retention_purge.py` | ลบ `scan_load_log`, `approval_log` และ snapshot ตอนส่งการ์ดของคำขอที่จบแล้ว เมื่ออายุเกิน 365 วัน (ขั้นต่ำ 30) | 1 ชม. |
+| `ApprovalRetentionDaily` | ทุกวัน 04:00 — **ปิดไว้ ยังไม่ผ่านการทดสอบ** (ไม่ลงทะเบียนถ้าไม่ใส่ `-EnableRetention`) | `run_daily_retention.ps1` | `src/retention_purge.py` | ลบ `scan_load_log`, `approval_log` และ snapshot ตอนส่งการ์ดของคำขอที่จบแล้ว เมื่ออายุเกิน 365 วัน (ขั้นต่ำ 30) | 1 ชม. |
 | `ApprovalSyncConfigDaily` | ทุกวัน 05:30 | `run_daily_sync_config.ps1` | `src/sync_routing_from_sharepoint.py` | อ่าน SharePoint List `Approver Config` → ตรวจ → หา/ลงทะเบียน source → เขียน `routing_rule` + `routing_rule_history` → เขียน `SyncStatus`/`SyncMessage` กลับ List | 1 ชม. |
 | `ApprovalExpireResendDaily` | ทุกวัน 06:00 | `run_daily_expire.ps1` | `src/expire_and_resend.py` | การ์ด PENDING ที่เลย `expires_at` → EXPIRED แล้ว resend เป็น `card_version`+1 (ยิง Power Automate จริง); ตั้งแต่ 00:00 วันที่ 1 ของเดือนถัดจาก cycle ของการ์ด = LAPSED (EXPIRED ค้าง ไม่ resend) | 1 ชม. |
 | `ApprovalSendMonthly` | **วันที่ 25 ของเดือน 06:30** | `run_monthly_send.ps1` | `src/send_monthly.py` | ส่งการ์ดใบแรกของรอบ (cycle = เดือนปัจจุบันตามเวลาไทย เช่น 25 พ.ย. → `2026-11`) ให้ทุกบริษัทที่ rule และ source active ข้ามบริษัทที่ปิดแล้ว (`closed_from_cycle <= cycle`) หรือมีการ์ดของรอบนี้แล้ว | 2 ชม. |
 
-ลำดับในวันเดียวกัน: 03:00 unified (วันที่ 1) → 04:00 retention → 05:30 sync → 06:00 expire/resend → 06:30 send (วันที่ 25).
+ลำดับในวันเดียวกัน: 03:00 unified (วันที่ 1) → (04:00 retention ถ้าเปิด) → 05:30 sync → 06:00 expire/resend → 06:30 send (วันที่ 25).
 sync รันก่อนส่งการ์ดเสมอ เพื่อให้ owner/admin ใหม่มีผลในรอบนั้น. วันที่ 25 `expire` รันก่อน `send` จึงไม่แตะการ์ดที่เพิ่งส่ง.
 
-task ที่เลิกใช้: `ApprovalEscalateAdminDaily` (เดิม `run_daily_escalate.ps1` → `escalate_to_admin.py`) — **เลิกใช้ (legacy)** เพราะการ์ดทุกใบ (ใบแรกวันที่ 25 และทุกใบที่ `expire_and_resend` ส่งซ้ำรายวัน) ส่งถึง owner และ admin พร้อมกันอยู่แล้ว ส่วน escalate ส่ง `card_version` ใหม่ให้ admin คนเดียว ทำให้การ์ดของ owner เป็น `STALE_CARD`. `register_tasks.ps1` ถอน task ชื่อนี้ออกให้ถ้ามี (เหมือน `ApprovalScanLoadMonthly`). `src/escalate_to_admin.py` และ `run_daily_escalate.ps1` ยังอยู่ในโฟลเดอร์ ใช้มือเท่านั้น และไม่มี job ตั้งเวลาเรียก. `escalate_to_admin.py` ปฏิเสธการทำงานจริง (`REFUSED`, exit 2) ถ้าไม่ใส่ `--i-know-this-is-legacy` ดังนั้น `run_daily_escalate.ps1` ถูกปฏิเสธด้วย ยกเว้นรันด้วย `-DryRun` (`--dry-run` ใช้ได้โดยไม่ต้องใส่ flag). คอลัมน์ `approval_status.escalated_at` ยังอยู่ใน schema แต่ไม่มี job ตั้งเวลาเขียนแล้ว.
+task ที่เลิกใช้: `ApprovalEscalateAdminDaily` — **เลิกใช้และลบโค้ดออกแล้ว** (`src/escalate_to_admin.py`, `run_daily_escalate.ps1`) เพราะการ์ดทุกใบ (ใบแรกวันที่ 25 และทุกใบที่ `expire_and_resend` ส่งซ้ำรายวัน) ส่งถึง owner และ admin พร้อมกันอยู่แล้ว ส่วน escalate ส่ง `card_version` ใหม่ให้ admin คนเดียว ทำให้การ์ดของ owner เป็น `STALE_CARD` คอลัมน์ `approval_status.escalated_at` ถูกลบด้วย (`sql/migrate_drop_escalated_at.sql`) `register_tasks.ps1` ยังถอน task ชื่อนี้ (และ `ApprovalScanLoadMonthly`) ออกให้ถ้ามีค้างอยู่
 
 task ที่เลิกใช้อีกตัว: `ApprovalScanLoadMonthly` (เดิม `run_monthly_scan.ps1` → `scan_load.py` → `hr_position_target`) — ไม่ลงทะเบียนแล้ว และ `register_tasks.ps1` ถอน task ชื่อนี้ออกให้ถ้าเคยติดตั้งไว้.
 `run_monthly_scan.ps1` เก็บไว้เป็น **legacy (CANONICAL, only used by old tests)** ไม่ควรสั่งกับระบบจริง (เรียก `scan_load.py` + `snapshot.py` ของเส้นทาง 7 คอลัมน์เดิม).
@@ -58,6 +58,8 @@ powershell -ExecutionPolicy Bypass -File scheduler\register_tasks.ps1
 powershell -ExecutionPolicy Bypass -File scheduler\register_tasks.ps1 `
     -SyncConfigTime 05:30 -SendTime 06:30 -SendDay 25 -ExpireTime 06:00 `
     -UnifiedTime 03:00 -UnifiedDay 1 -RetentionTime 04:00
+# เปิด retention ด้วย (ปิดไว้เป็นค่าเริ่มต้น เพราะยังไม่ผ่านการทดสอบ และจะลบข้อมูลจริง)
+powershell -ExecutionPolicy Bypass -File scheduler\register_tasks.ps1 -EnableRetention
 # ถอนทั้งหมด (รวม ApprovalScanLoadMonthly / ApprovalEscalateAdminDaily เดิมถ้ายังค้าง)
 powershell -ExecutionPolicy Bypass -File scheduler\register_tasks.ps1 -Unregister
 ```
@@ -65,7 +67,7 @@ powershell -ExecutionPolicy Bypass -File scheduler\register_tasks.ps1 -Unregiste
 สคริปต์ idempotent: ถ้ามี task ชื่อเดิมจะถอนแล้วสร้างใหม่. Task รันด้วย user ปัจจุบัน (`RunLevel Limited`) ต้องอ่าน `.env` ได้ และออก network ไป Azure SQL, Power Automate, Microsoft Graph ได้.
 
 ```powershell
-Get-ScheduledTask -TaskName ApprovalSyncConfigDaily, ApprovalExpireResendDaily, ApprovalSendMonthly, ApprovalUnifiedMonthly, ApprovalRetentionDaily
+Get-ScheduledTask -TaskName ApprovalSyncConfigDaily, ApprovalExpireResendDaily, ApprovalSendMonthly, ApprovalUnifiedMonthly
 Start-ScheduledTask -TaskName ApprovalExpireResendDaily     # สั่งรันทันที (ยิง Power Automate จริง!)
 ```
 

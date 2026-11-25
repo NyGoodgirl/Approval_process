@@ -87,7 +87,6 @@ unique index `UX_status_one_card_per_company (cycle_id, source_key, routing_valu
 | `routing_value` | NVARCHAR(256) CS_AS | รหัสบริษัท (ส่งเข้า merge) |
 | `source_table` | NVARCHAR(256) | ตาราง/view ต้นทาง (จาก registry) |
 | `resend_count` | INT | resend/resubmit กี่ครั้ง (default 0) |
-| `escalated_at` | DATETIME2(3) | (legacy) escalate ให้ admin เมื่อไหร่ ยังอยู่ใน schema แต่ไม่มี job ตั้งเวลาเขียนแล้ว (escalate เลิกใช้) |
 | `responder_role` | NVARCHAR(16) | `OWNER` / `ADMIN` ใครกดจริง (CHECK; NULL = ยังไม่มีใครกด) ถูกล้างเป็น NULL ทุกครั้งที่ resend/resubmit (ใครกดเก็บใน `approval_log`) |
 | `waiting` | NVARCHAR(256) | การ์ด PENDING รอใคร: เป็น UPN ของ data owner เสมอ (admin เป็นผู้กดสำรอง) snapshot ตอนส่ง ไม่ตามการแก้ routing_rule ทีหลัง; NULL เมื่อ APPROVED/REJECTED/EXPIRED |
 | `action` | NVARCHAR(16) | เหตุการณ์ล่าสุด (CHECK) ดูตารางด้านล่าง |
@@ -104,7 +103,7 @@ Index: `IX_status_pending_expiry (expires_at) WHERE status='PENDING'` (expire_an
 | status | action | เกิดตอนไหน |
 |---|---|---|
 | PENDING | `SENT` | ส่งการ์ดครั้งแรก (`register_send` INSERT) |
-| PENDING | `RESEND` | ส่งซ้ำ: resend หลังหมดอายุ, manual resend, `resubmit_card` (escalate เดิมแยกด้วย `escalated_at IS NOT NULL`) |
+| PENDING | `RESEND` | ส่งซ้ำ: resend หลังหมดอายุ, manual resend, `resubmit_card` |
 | EXPIRED | `EXPIRED` | หมดอายุ (`mark_expired`) |
 | APPROVED / REJECTED | `RESPONDED` | มีคนกด (`mark_decision`) |
 
@@ -112,7 +111,7 @@ Index: `IX_status_pending_expiry (expires_at) WHERE status='PENDING'` (expire_an
 `mark_decision` สำเร็จเฉพาะเมื่อ `status='PENDING'` และ `card_version` ตรง และยังไม่หมดอายุ ณ ตอนเขียน
 การ์ด PENDING หมดอายุ -> `EXPIRED` แล้ว `expire_and_resend` ส่งใหม่ (`card_version+1`) จนกว่าจะพ้นวันที่ 1 ของเดือนถัดจากรอบ (หลังนั้น PENDING ที่หมดอายุค้าง EXPIRED = LAPSED ไม่ส่งซ้ำ)
 การ์ด `REJECTED` / `EXPIRED` (รวม LAPSED) ส่งใหม่ได้ด้วย `src/resubmit_card.py` (ผู้ดูแลสั่งมือ) -> `PENDING` `card_version+1`
-`escalate_to_admin` **เลิกใช้ (legacy)**: ส่งการ์ดเฉพาะ admin (`card_version+1`) ทำให้การ์ด owner เป็น `STALE_CARD` ไม่มี job ตั้งเวลาเรียกแล้ว (การ์ดทุกใบส่งถึง owner และ admin พร้อมกันอยู่แล้ว)
+escalate (ส่งการ์ดเฉพาะ admin ที่ `card_version+1`) **เลิกใช้และลบโค้ดแล้ว** เพราะทำให้การ์ด owner เป็น `STALE_CARD` (การ์ดทุกใบส่งถึง owner และ admin พร้อมกันอยู่แล้ว) คอลัมน์ `escalated_at` ถูกลบด้วย (`sql/migrate_drop_escalated_at.sql`)
 
 **ผู้รับการ์ด:** การ์ดปกติ (ส่งครั้งแรก/resend) ส่งถึง owner และ admin พร้อมกัน (admin ว่างก็ส่ง owner คนเดียว) แต่ละผู้รับมี event_id ของตัวเอง ใครกดก่อนชนะ ผู้กดทีหลังได้ `REJECTED_STAMP / NOT_PENDING`
 
@@ -155,7 +154,7 @@ Index: `IX_log_cycle_request (cycle_id, request_id)`, `IX_log_received_at (recei
 | HTTP 400 | event_id เดิมแต่ request/decision/responded_by ต่างจากที่บันทึก (collision) | ไม่แก้แถวเดิม |
 | HTTP 500 | stamp/complete ล้ม | `FAILED` (`error_type` = ชื่อ exception) PA retry ได้ |
 
-สิทธิ์: owner และ admin กดได้เสมอ (ไม่ผูกกับ `escalated_at`) ตรวจด้วย Entra object id; ถ้า config ไม่มี object id ใช้ UPN เฉพาะเมื่อ `CALLBACK_ALLOW_UPN_FALLBACK=1` admin ที่กด = `responder_role='ADMIN'`, `acted_on_behalf_of` = UPN ของ owner
+สิทธิ์: owner และ admin กดได้เสมอ ตรวจด้วย Entra object id; ถ้า config ไม่มี object id ใช้ UPN เฉพาะเมื่อ `CALLBACK_ALLOW_UPN_FALLBACK=1` admin ที่กด = `responder_role='ADMIN'`, `acted_on_behalf_of` = UPN ของ owner
 
 ## 3. `approval.scan_load_log` — log ของ merge / closure / snapshot
 1 แถว = 1 การทำงาน (merge 1 คู่ source+company, closure 1 คู่ หรือ snapshot 1 ระบบ) · PK `log_id` (IDENTITY)
@@ -222,7 +221,6 @@ Index: `IX_scan_load_log_cycle (cycle_id, finished_at)`, `IX_scan_load_log_run (
 | `src_view` | view ใน hr เช่น `hr.v_sap_0250` (อ่านตอน clone_on_send) |
 | `expected_refresh_days` | SLA: ข้อมูลควรสดทุกกี่วัน (default 30) |
 | `grace_days` | ผ่อนผัน SLA (default 0) |
-| `delete_threshold_pct` | เปอร์เซ็นต์ (เช่น 20.00) ของ guard ลบยกชุด; NULL (หรือ 0) = ใช้ `SCAN_DELETE_PCT` |
 | `layout` | `WIDE` (ทุก source ที่ใช้งาน) หรือ `CANONICAL` (default ของคอลัมน์; legacy) CHECK `CK_reg_layout` |
 | `status_col` | legacy (เพิ่มโดย `seed_source_hr.sql`, ใช้กับ HR_POSITION) |
 
@@ -408,7 +406,7 @@ merge 1 (source, company, cycle, card_version) ใน transaction เดีย�
 | 11 | upsert `ops.source_load_status` + insert `scan_load_log` (`LOADED`) แล้ว commit | |
 
 เมื่อ rollback ที่ขั้น 1-9 ระบบเขียน log (autocommit) หลัง rollback; ผลที่ขึ้นต้น `FAILED` เขียน `source_load_status` ด้วย
-delete threshold: นับแถว ACTIVE ที่จะถูกมาร์ค DELETED; ล้มเมื่อ `จำนวน > 10 (SCAN_DELETE_MIN)` และ `จำนวน > pct x ACTIVE ก่อน merge` โดย pct = `source_registry.delete_threshold_pct / 100` ถ้ามีค่า มิฉะนั้น `SCAN_DELETE_PCT` (default 0.20)
+delete threshold: นับแถว ACTIVE ที่จะถูกมาร์ค DELETED; ล้มเมื่อ `จำนวน > 10 (SCAN_DELETE_MIN)` และ `จำนวน > pct x ACTIVE ก่อน merge` โดย pct = `SCAN_DELETE_PCT` (default 0.20)
 `post_snapshot` = มีตาราง `NON_SAP_<yyyyMM>` / `SAP_<yyyyMM>` ของรอบนั้นอยู่แล้วตอน merge (merge ทำต่อได้ แค่ติด flag)
 closure ใช้ `merge_one(is_closing_run=True)`: ไม่อ่าน snapshot, ข้าม cycle guard และ delete threshold, ผล `CLOSED`
 

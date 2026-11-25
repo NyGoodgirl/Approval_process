@@ -81,13 +81,13 @@ def _hash_expr(alias: str) -> str:
 
 def _get_source_cfg(cur, source_key: str) -> Optional[Dict[str, Any]]:
     cur.execute(
-        f"SELECT src_view, source_system, delete_threshold_pct, [layout] FROM {_REG} "
+        f"SELECT src_view, source_system, [layout] FROM {_REG} "
         "WHERE source_key = ? AND active = 1", source_key)
     r = cur.fetchone()
     if r is None:
         return None
-    return {"src_view": r[0], "source_system": r[1], "delete_threshold_pct": r[2],
-            "layout": (r[3] or "CANONICAL").strip()}
+    return {"src_view": r[0], "source_system": r[1],
+            "layout": (r[2] or "CANONICAL").strip()}
 
 
 def _get_rule(cur, source_key: str, company: str) -> Optional[Dict[str, Any]]:
@@ -383,8 +383,7 @@ def merge_one(source_key: str, company: str, cycle: str,
         # กันลบเยอะผิดปกติ (closing ข้าม guard นี้)
         if not is_closing_run:
             del_count = _delete_count(cur, source_key, company, src_view, target)
-            pct = float(cfg["delete_threshold_pct"]) / 100.0 if cfg["delete_threshold_pct"] else _DELETE_PCT
-            if active_before > 0 and del_count > _DELETE_MIN and del_count > pct * active_before:
+            if active_before > 0 and del_count > _DELETE_MIN and del_count > _DELETE_PCT * active_before:
                 conn.rollback()
                 return _fail_log("FAILED_DELETE_THRESHOLD",
                                  f"delete {del_count}/{active_before} เกินเกณฑ์")

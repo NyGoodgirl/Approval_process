@@ -2,6 +2,7 @@
 
 > concept = ล้างแถวเก่าของตารางที่โตไม่หยุด ให้เหลือ **≤ 1 ปี** โดย **ไม่แตะ state ที่ยังมีชีวิตและข้อมูลที่อนุมัติแล้ว**
 > ไฟล์: `src/retention_purge.py` (รายวัน 04:00 ผ่าน `scheduler/run_daily_retention.ps1`)
+> **สถานะ:** ปิดไว้ ยังไม่ผ่านการทดสอบ — `register_tasks.ps1` ไม่ลงทะเบียน `ApprovalRetentionDaily` โดยค่าเริ่มต้น (เปิดด้วย `-EnableRetention` เมื่อพร้อม) โค้ดและ `--dry-run` ยังใช้ได้ด้วยมือ
 
 ---
 

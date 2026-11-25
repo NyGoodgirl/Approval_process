@@ -23,7 +23,7 @@
 | `--no-export-view` หรือ `SP_EXPORT_ENABLED=0` | ไม่ export (ไม่มีปุ่ม View) |
 | `--export-view` | บังคับ export แม้เป็น `--no-send` |
 
-ใช้กับทุกเส้นทางที่ส่งการ์ด (ผ่าน `send_card` ทั้งหมด): ส่งครั้งแรก (`send_monthly`), resend (`expire_and_resend`), `resubmit_card`, manual resend (escalate เลิกใช้ เหลือใช้มือเท่านั้น)
+ใช้กับทุกเส้นทางที่ส่งการ์ด (ผ่าน `send_card` ทั้งหมด): ส่งครั้งแรก (`send_monthly`), resend (`expire_and_resend`), `resubmit_card`, manual resend
 ไฟล์ของ (source, cycle, company) เดียวกันถูกเขียนทับด้วยข้อมูลของ snapshot `card_version` ล่าสุดเสมอ (ชื่อไฟล์ไม่มี version)
 `--dry-run` ของ `send_card` / `expire_and_resend` / `resubmit_card` / `_manual_resend.py` เป็นแผนล้วน ไม่ export. `--no-send` เรียก `send_card(dry_run=True)` (clone snapshot + บันทึกการ์ดจริง) จึง **ไม่ export เช่นกัน**
 (ไฟล์เดิมของรอบนั้นยังอยู่ ไม่ถูกเขียนทับ). `run/_manual_resend.py --no-send` ก็ไม่ export. ถ้า `send_card` ไม่มีผู้รับคนใดส่งสำเร็จ ไฟล์ที่ export ไปแล้วยังค้างอยู่

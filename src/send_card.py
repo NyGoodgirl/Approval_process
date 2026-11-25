@@ -89,13 +89,13 @@ def send_card(
     *, source_key: str, routing_value: str, cycle_id: str,
     request_id: Optional[str] = None, record_count: int = 0,
     expiry_hours: int = 24, dry_run: bool = False, export_view: Optional[bool] = None,
-    card_version: int = 1, escalate_to_admin: bool = False,
+    card_version: int = 1,
     expected_card_version: Optional[int] = None,
     expected_status: Optional[str] = None,
 ) -> dict:
     # request_id ต้องสื่อถึง (source, company) เสมอ. ถ้า caller ไม่ส่งมา (ส่งครั้งแรก)
     # ให้ประกอบเองจาก source_key:routing_value — ไม่เปิดให้ตั้งชื่ออิสระ.
-    # internal flow (resend/escalate/resubmit) ส่ง request_id เดิมกลับมาเพื่อ UPDATE
+    # internal flow (resend/resubmit) ส่ง request_id เดิมกลับมาเพื่อ UPDATE
     # แถวเดิม ซึ่งตัวมันก็อยู่ในรูปแบบนี้อยู่แล้ว.
     request_id = request_id or build_request_id(source_key, routing_value)
     conn = connect()
@@ -158,19 +158,10 @@ def send_card(
         admin_upn_v = (ctx.get("admin_upn") or "").strip()
         admin_oid = (ctx.get("admin_object_id") or "")
 
-        if escalate_to_admin:
-            # โหมด escalate (legacy): ส่งเฉพาะ admin เป็นการเตือนซ้ำ. ต้องมี admin.
-            if not admin_upn_v:
-                raise SystemExit(
-                    f"escalate ไม่ได้: ไม่มี admin_upn ใน routing_rule สำหรับ "
-                    f"{source_key}/{routing_value} (seed admin ก่อน)"
-                )
-            recipients = [{"upn": admin_upn_v, "object_id": admin_oid, "role": "ADMIN"}]
-        else:
-            # flow ปกติ: owner เสมอ + admin ด้วยถ้ามี (ส่งพร้อมกัน)
-            recipients = [{"upn": owner_upn_v, "object_id": owner_oid, "role": "OWNER"}]
-            if admin_upn_v:
-                recipients.append({"upn": admin_upn_v, "object_id": admin_oid, "role": "ADMIN"})
+        # owner เสมอ + admin ด้วยถ้ามี (ส่งพร้อมกัน)
+        recipients = [{"upn": owner_upn_v, "object_id": owner_oid, "role": "OWNER"}]
+        if admin_upn_v:
+            recipients.append({"upn": admin_upn_v, "object_id": admin_oid, "role": "ADMIN"})
 
         # recipient_upn = คนแรก (ไว้รายงาน/ log)
         recipient_upn = recipients[0]["upn"]
@@ -198,8 +189,6 @@ def send_card(
                 view_query_url=view_url,
                 context={"environment": "poc", "target_table": ctx["target_table"]},
                 summary_metrics=metrics or None,
-                escalated=escalate_to_admin,
-                owner_upn=owner_upn_v,
                 recipients=[r],
             )))
 
@@ -246,10 +235,8 @@ def send_card(
                 target_table=ctx["target_table"], source_key=ctx["source_key"],
                 routing_value=ctx["routing_value"],
                 source_table=ctx.get("source_table") or "",
-                # escalate มาที่นี่หลัง mark_escalated แล้ว ต้องคง escalated_at ไว้
-                keep_escalation=escalate_to_admin,
-                # waiting = data owner เสมอ แม้ escalate (owner ยังกดได้, admin เป็นแค่ผู้กดสำรอง)
-                # ผู้รับการ์ดจริงยังเป็น recipient_upn (admin ตอน escalate) — แยกจาก responded_by
+                # waiting = data owner เสมอ (owner และ admin กดได้ทั้งคู่ ใครกดก่อนชนะ)
+                # แยกจาก responded_by ซึ่งเป็นผู้กดจริง
                 waiting=ctx["approver_upn"],
                 # guard resend: เขียนทับเฉพาะถ้า row ยังอยู่ version+status ที่ caller
                 # mark มา (กัน decision แทรกช่วง mark->send_card ถูกลบ). ส่งครั้งแรก=None.
@@ -261,7 +248,7 @@ def send_card(
             # การ์ดใบเดิมถูกตัดสิน (approve/reject) ไปแล้วในจังหวะ mark->send_card
             # จงใจไม่เขียนทับ. การ์ดใบใหม่อาจถูกส่งไป Teams แล้ว แต่ไม่เป็นไร:
             # ถ้ามีใครกด callback จะเจอ row ที่จบแล้ว -> REJECTED_STAMP (ปลอดภัย).
-            # ไม่ใช่เหตุร้าย ไม่ต้อง log CRITICAL — โยนต่อให้ caller (expire/escalate)
+            # ไม่ใช่เหตุร้าย ไม่ต้อง log CRITICAL — โยนต่อให้ caller (expire)
             # จัดเป็น skipped_race.
             raise
         except Exception as exc:
@@ -280,7 +267,7 @@ def send_card(
             "event_id": delivered[0][1] if delivered else event_id,
             "cycle_id": cycle_id, "request_id": request_id,
             "card_version": card_version, "approver_upn": ctx["approver_upn"],
-            "recipient_upn": recipient_upn, "escalated": escalate_to_admin,
+            "recipient_upn": recipient_upn,
             "recipient_event_ids": {r["upn"]: e for r, e, _ in sends},
             "sent_to": sent_to,
             "expires_at": expires_at, "record_count": effective_record_count,
@@ -385,12 +372,10 @@ def main() -> int:
                     help="บังคับ export ขึ้น SharePoint (ปกติเปิดอัตโนมัติ ยกเว้น --no-send)")
     ap.add_argument("--no-export-view", dest="export_view", action="store_false",
                     help="ไม่ export ส่งการ์ดโดยไม่มีปุ่ม View")
-    # ไม่มี --escalate-to-admin โดยตั้งใจ: ส่งเฉพาะ admin ทำให้การ์ดของ owner เป็น STALE_CARD
-    # โดยไม่ได้ใบใหม่ (escalate เลิกใช้แล้ว) การส่งแบบนั้นทำได้ผ่าน escalate_to_admin.py ที่ต้องยืนยันเท่านั้น
     args = ap.parse_args()
 
     import json
-    # DRY_RUN=1 = ดูแผน เหมือน --dry-run (ตรงกับ expire_and_resend / escalate_to_admin)
+    # DRY_RUN=1 = ดูแผน เหมือน --dry-run (ตรงกับ expire_and_resend)
     if args.dry_run or os.environ.get("DRY_RUN", "").strip() == "1":
         plan = plan_send(source_key=args.source_key, routing_value=args.routing_value,
                          cycle_id=args.cycle, expiry_hours=args.expiry_hours,

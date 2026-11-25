@@ -97,7 +97,7 @@
 ### Delete threshold
 
 หยุดด้วย `FAILED_DELETE_THRESHOLD` เมื่อ `active_before > 0` **และ** จำนวนที่จะถูกมาร์ค DELETED `> SCAN_DELETE_MIN` (default 10, **มากกว่า**ไม่ใช่เท่ากับ)
-**และ** `> pct × active_before` โดย pct = `source_registry.delete_threshold_pct / 100` ถ้าตั้งไว้ ไม่งั้น `SCAN_DELETE_PCT` (default 0.20).
+**และ** `> pct × active_before` โดย pct = `SCAN_DELETE_PCT` (default 0.20).
 โหลดครั้งแรก (`active_before = 0`) ไม่ติด guard นี้. closure ข้าม guard นี้
 
 ### snapshot ว่าง / บริษัทที่ไม่เหลือพนักงาน

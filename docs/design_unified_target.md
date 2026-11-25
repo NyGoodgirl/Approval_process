@@ -84,7 +84,7 @@ Schema ที่เกี่ยวข้อง: `approval` (config + state), `db
 ### Delete threshold
 นับแถว `ACTIVE` ของ (source, company) ที่ไม่อยู่ใน snapshot (จะถูกมาร์ค DELETED) ล้มเมื่อ
 `จำนวน > SCAN_DELETE_MIN (default 10)` **และ** `จำนวน > pct x จำนวน ACTIVE ก่อน merge`
-`pct` = `source_registry.delete_threshold_pct / 100` ถ้าตั้งค่าไว้ (ไม่ NULL/0) มิฉะนั้น `SCAN_DELETE_PCT` (default `0.20` = 20%)
+`pct` = `SCAN_DELETE_PCT` (default `0.20` = 20%)
 กัน source ส่ง snapshot ว่าง/ขาดมาผิดแล้วล้าง target (ถ้า snapshot ว่างทั้งก้อนเข้าทาง `SKIPPED_EMPTY_SOURCE` ก่อนถึงขั้นนี้)
 
 ## 5. SCD2 3 steps (scope `source_key` + `company_code` ทุกคำสั่ง)
@@ -147,7 +147,7 @@ SELECT DISTINCT source_key FROM dbo.non_sap_target WHERE load_batch_key = '2027-
 - snapshot รายเดือนของรอบที่ปิดมีแถว DELETED ของบริษัทนั้น; หลังปิดสำเร็จ guard ไม่บล็อกตลอดไป
 - snapshot ว่าง -> `SKIPPED_EMPTY_SOURCE` target ไม่เปลี่ยน
 - ไม่มี header -> `FAILED_NO_SNAPSHOT`; แถวไม่ครบ -> `FAILED_SNAPSHOT_INCOMPLETE`; key ซ้ำ/NULL -> `FAILED_DQ`
-- delete เกินเกณฑ์ (> 10 แถว และ > 20% หรือ `delete_threshold_pct`) -> `FAILED_DELETE_THRESHOLD`; ไม่เกินเกณฑ์ผ่าน
+- delete เกินเกณฑ์ (> 10 แถว และ > 20%) -> `FAILED_DELETE_THRESHOLD`; ไม่เกินเกณฑ์ผ่าน
 - approve cycle เก่าหลัง cycle ใหม่ -> `REJECTED_OLDER_CYCLE` และ `source_load_status` ไม่เปลี่ยน; `scan_unified` ตั้ง `load_status = SKIPPED_OLDER_CYCLE` (ไม่นับ fail, snapshot รายเดือนยังถ่าย, guard นับว่าครบ ไม่อยู่กลุ่ม A, ไม่ถูกหยิบซ้ำ)
 - merge หลังสร้าง snapshot รายเดือนของรอบ -> `post_snapshot=1`
 - `FAILED_*` ทำให้ freshness (NON_SAP และ SAP) เป็น FAILING และคง `last_loaded_at`/`active_rows` เดิม; `NO_CONFIG`/`REJECTED_OLDER_CYCLE` ไม่เปลี่ยน freshness

@@ -124,7 +124,7 @@ def approval_callback(
             return _deny(event, "NO_ROUTING_CONFIG")
         responder_role, acted_on_behalf_of = _resolve_role(
             rule, resp_oid=payload.responder_object_id,
-            resp_upn=event.responded_by, escalated=row.get("escalated_at") is not None,
+            resp_upn=event.responded_by,
         )
         if responder_role is None:
             return _deny(event, "NOT_OWNER_OR_ADMIN")
@@ -222,13 +222,11 @@ def _match(cfg_oid: str, cfg_upn: str, resp_oid: str, resp_upn: str) -> bool:
             and hmac.compare_digest(cfg_upn.encode("utf-8"), resp_upn.encode("utf-8")))
 
 
-def _resolve_role(rule: dict, *, resp_oid: str, resp_upn: str, escalated: bool = False):
+def _resolve_role(rule: dict, *, resp_oid: str, resp_upn: str):
     """Return (role, acted_on_behalf_of); role is None when the responder is not allowed.
 
     การ์ดถูกส่งหา owner + admin พร้อมกันตั้งแต่แรก (ใครกดก่อนชนะ) ดังนั้น "ทั้ง
-    owner และ admin กดได้เสมอ" — ไม่ผูกกับ escalated อีก (เดิม admin กดได้เฉพาะ
-    หลัง escalate). พารามิเตอร์ escalated ยังรับไว้เพื่อความเข้ากันได้แต่ไม่ใช้
-    บังคับสิทธิ์. ADMIN ที่กดถือว่ากดแทน owner (acted_on_behalf_of = owner upn).
+    owner และ admin กดได้เสมอ". ADMIN ที่กดถือว่ากดแทน owner (acted_on_behalf_of = owner upn).
 
     เมื่อ config "ไม่มี object_id" แล้วผ่านด้วย UPN fallback จะ log warning ไว้
     เป็น audit: รอบนั้น authz พึ่ง UPN ที่เชื่อจาก payload (อ่อนกว่า object_id).

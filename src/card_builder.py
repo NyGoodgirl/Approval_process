@@ -50,8 +50,6 @@ def build_payload(
     context: Optional[Dict[str, Any]] = None,
     summary_metrics: Optional[Dict[str, int]] = None,
     submitted_at_utc: Optional[str] = None,
-    escalated: bool = False,
-    owner_upn: str = "",
     recipients: Optional[list] = None,
     company_name: str = "",
     company_short_name: str = "",
@@ -63,7 +61,6 @@ def build_payload(
     จะ fallback เป็น [approver_upn] คนเดียว (เข้ากันได้กับของเดิม). ฟิลด์
     expected_approver_* ยังคงไว้ (= คนแรกใน recipients) เพื่อ flow เก่าที่อ่านค่าเดี่ยว.
 
-    When escalated is True the card shows an escalation banner naming the owner.
     If view_query_url is empty the "View records / query" button is omitted.
     """
     submitted = submitted_at_utc or datetime.now(_TH).isoformat()
@@ -97,19 +94,10 @@ def build_payload(
             "facts": [{"title": str(k), "value": str(v)} for k, v in summary_metrics.items()],
         }]
 
-    escalation_body = []
-    if escalated:
-        on_behalf = f" (on behalf of {owner_upn})" if owner_upn else ""
-        escalation_body = [{
-            "type": "TextBlock",
-            "text": f"⚠ Escalated — approver did not respond before the deadline{on_behalf}",
-            "weight": "Bolder", "color": "Warning", "wrap": True,
-        }]
 
     card = {
         "type": "AdaptiveCard", "version": "1.5",
         "body": [
-            *escalation_body,
             {"type": "TextBlock", "text": "Approval required", "weight": "Bolder",
              "size": "Large", "color": "Accent", "wrap": True},
             {"type": "TextBlock", "text": title, "weight": "Bolder", "size": "Medium", "wrap": True},

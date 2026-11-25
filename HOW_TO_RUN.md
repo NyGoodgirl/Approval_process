@@ -96,7 +96,7 @@ py src\expire_and_resend.py --now 2026-11-26T12:00:00+07:00 --source-key SAP_025
 
 ```
 - การ์ดอายุ 24 ชม.; หมดแล้วส่งใหม่จนถึงก่อนวันที่ 1 ของเดือนถัดจาก cycle หลังจากนั้นค้างเป็น `EXPIRED` ไม่ส่งใหม่
-- การ์ดใบใหม่ส่งถึง owner และ admin พร้อมกันเสมอ จึงไม่มี escalate แล้ว (`src/escalate_to_admin.py` เป็น legacy ไม่อยู่ใน scheduler; รันจริงต้องใส่ `--i-know-this-is-legacy` ไม่งั้นพิมพ์ `REFUSED` และ exit 2, `--dry-run` ใช้ได้ไม่ต้องใส่)
+- การ์ดใบใหม่ส่งถึง owner และ admin พร้อมกันเสมอ จึงไม่มี escalate (ลบ `src/escalate_to_admin.py` และคอลัมน์ `approval_status.escalated_at` ออกแล้ว)
 - ปิด source ที่เลิกใช้โดยไม่ส่งใหม่: `py scripts\expire_pending_of_source.py --source-key X`
 - exit code: **0** ทุกใบสำเร็จ (หรือไม่มีใบให้ทำ, `--dry-run`, ใบที่แพ้ race ไม่นับเป็น error) · **1** มี resend ล้มอย่างน้อย 1 ใบ
   - ใบที่ล้ม **ค้างเป็น `EXPIRED`** และงานวันถัดไปจะไม่หยิบใบนี้อีก (ไม่ retry อัตโนมัติ)
@@ -154,6 +154,7 @@ py src\snapshot_unified.py --cycle 2026-11 --force            # ข้าม gua
 ---
 
 ## 6. ล้างข้อมูลเก่า (retention)
+> **ปิดไว้ก่อน:** `ApprovalRetentionDaily` ยังไม่ผ่านการทดสอบ `register_tasks.ps1` จึงไม่ลงทะเบียนให้ (เปิดด้วย `-EnableRetention` เมื่อพร้อม) ลองด้วยมือเฉพาะ `--dry-run` ก่อน
 
 ```powershell
 py src\retention_purge.py --dry-run          # นับแถวที่จะลบ
@@ -174,7 +175,7 @@ py src\retention_purge.py [--days 365] [--batch-size 5000]
 ```sql
 -- สถานะการ์ดของรอบหนึ่ง (waiting = รอใครกด, action = SENT/RESEND/EXPIRED/RESPONDED)
 SELECT cycle_id, request_id, status, card_version, record_count, load_status, responder_role,
-       escalated_at, expires_at
+       expires_at
 FROM approval.approval_status WHERE cycle_id = '2026-11' ORDER BY request_id;
 
 -- ใครกด/ผลการกดทุกครั้ง (IGNORED = กดแล้วไม่เปลี่ยนอะไร เหตุผลอยู่ที่ error_type)
@@ -214,8 +215,9 @@ PowerShell แบบ Administrator ครั้งเดียว:
 ```powershell
 powershell -ExecutionPolicy Bypass -File scheduler\register_tasks.ps1
 ```
-ลงทะเบียน 5 งาน (และถอน `ApprovalEscalateAdminDaily` / `ApprovalScanLoadMonthly` ที่เลิกใช้ออกให้): `ApprovalSyncConfigDaily` 05:30 · `ApprovalExpireResendDaily` 06:00 · `ApprovalSendMonthly` วันที่ 25 06:30 ·
-`ApprovalUnifiedMonthly` วันที่ 1 03:00 · `ApprovalRetentionDaily` 04:00 · log ที่ `scheduler\logs\` · ถอน: `... register_tasks.ps1 -Unregister`
+ลงทะเบียน 4 งาน (และถอน `ApprovalEscalateAdminDaily` / `ApprovalScanLoadMonthly` ที่เลิกใช้ออกให้): `ApprovalSyncConfigDaily` 05:30 · `ApprovalExpireResendDaily` 06:00 · `ApprovalSendMonthly` วันที่ 25 06:30 ·
+`ApprovalUnifiedMonthly` วันที่ 1 03:00 · log ที่ `scheduler\logs\` · ถอน: `... register_tasks.ps1 -Unregister`
+`ApprovalRetentionDaily` (04:00) ปิดไว้ ยังไม่ผ่านการทดสอบ ลงทะเบียนเมื่อใส่ `-EnableRetention` (และถอน task เดิมที่ค้างอยู่ให้ถ้าไม่ใส่)
 รายละเอียดและการรัน wrapper ด้วยมือ: `scheduler/README.md`
 
 ---

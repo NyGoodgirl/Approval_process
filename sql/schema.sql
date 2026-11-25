@@ -91,7 +91,6 @@ BEGIN
         routing_value       NVARCHAR(256)  COLLATE Latin1_General_100_CS_AS  NULL,
         source_table        NVARCHAR(256)   NULL,
         resend_count        INT             NOT NULL CONSTRAINT DF_status_resend_count DEFAULT (0),
-        escalated_at    DATETIME2(3)    NULL,  -- escalate ให้ admin เมื่อไหร่ (null = ยังไม่ escalate)
         responder_role      NVARCHAR(16)    NULL,  -- OWNER / ADMIN — ใครเป็นคนกดจริง
         waiting             NVARCHAR(256)   NULL,  -- PENDING: การ์ดส่งไปรอใคร (snapshot; NULL เมื่อจบแล้ว)
         action              NVARCHAR(16)    NULL,  -- SENT / RESEND / EXPIRED / RESPONDED (ดู migrate_action.sql)
@@ -193,7 +192,7 @@ BEGIN
         routing_value       NVARCHAR(256)  COLLATE Latin1_General_100_CS_AS  NOT NULL,
         approver_upn        NVARCHAR(256)   NOT NULL,
         approver_object_id  NVARCHAR(64)    NULL,      -- Entra object id (GUID)
-        admin_upn           NVARCHAR(256)   NULL,      -- admin กดแทนได้เมื่อ escalate (owner ไม่ว่าง)
+        admin_upn           NVARCHAR(256)   NULL,      -- admin กดแทนได้ (ใครกดก่อนชนะ)
         admin_object_id     NVARCHAR(64)    NULL,      -- Entra object id ของ admin (authz ตอนกดแทน)
         target_table        NVARCHAR(256)   NOT NULL,
         active              BIT             NOT NULL CONSTRAINT DF_rule_active DEFAULT (1),

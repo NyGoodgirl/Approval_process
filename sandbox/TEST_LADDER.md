@@ -4,7 +4,7 @@
 อธิบาย flow ของระบบเอง ดู `docs/flow_reference.md` · โครงสร้างตาราง ดู `docs/wide_layout.md` · ผลทดสอบ end-to-end ในอดีต ดู `docs/test_results_events.md`
 
 ตรวจเมื่อ 2026-11-19: ผลของ `tests/` ในตารางชั้น 3 มาจาก log ของ `scripts/_run_old_tests.py` (รัน 2026-11-19 10:54, ทุกชุดผ่าน; **ไม่ได้รันซ้ำตอนเขียนเอกสาร**).
-ที่รันซ้ำและยืนยันแล้ว: `sandbox/_verify_wide_flow.py` ทั้ง 2 shape (29/29), `_verify_excel_export.py` (19/19), `_verify_resend_guard.py` (3/3), `_verify_escalate_race.py` (3/3; escalate เป็น legacy แล้ว), `_verify_unique_index.py` (PASS),
+ที่รันซ้ำและยืนยันแล้ว: `sandbox/_verify_wide_flow.py` ทั้ง 2 shape (29/29), `_verify_excel_export.py` (19/19), `_verify_resend_guard.py` (3/3), `_verify_unique_index.py` (PASS),
 `run/_demo_merge.py`, `sandbox/_seed_and_preview.py` + `_seed_cleanup.py`, stack mock (`mock_callback_server.py` + `simulate_scg_approve.py` + `probe_callback.py`) และ `GET /health` ของ `callback_app` บน uvicorn
 
 ---
@@ -32,7 +32,7 @@
 | 2 | schema guard: `tests/smoke_schema.py` | ใช่ | ไม่ | หลังแก้ `sql/schema.sql` |
 | 3 | regression ชุดหลัก: `tests/_run_all.py` (11 ชุด) | ใช่ | ไม่ | ทุกครั้งที่แก้โค้ด `src/` |
 | 4 | WIDE (ระบบจริง): `sandbox/_verify_wide_flow.py` x2, `_verify_excel_export.py` | ใช่ | ไม่ | หลังแก้ clone/merge/snapshot/export/closure/retention |
-| 5 | guard เฉพาะจุด: `_verify_resend_guard.py`, `_verify_escalate_race.py`, `_verify_unique_index.py` | ใช่ | ไม่ | หลังแก้ `approval_store.py` / unique index |
+| 5 | guard เฉพาะจุด: `_verify_resend_guard.py`, `_verify_unique_index.py` | ใช่ | ไม่ | หลังแก้ `approval_store.py` / unique index |
 | 6 | callback: in-process, mock, uvicorn จริง, tunnel | ตามขั้น | ไม่ | หลังแก้ `callback_app.py` / ย้าย host |
 | 7 | end-to-end ตามปฏิทินของ 1 cycle | ใช่ | **ใช่** (หรือโหมดไม่ส่งเมล) | ก่อนขึ้น prod / ตรวจหลัง deploy |
 
@@ -115,7 +115,6 @@
 | สคริปต์ | checks | พิสูจน์อะไร | ข้อมูล / cleanup |
 |---|---|---|---|
 | `sandbox/_verify_resend_guard.py` | 3 | `register_send(expected_card_version=...)` ที่ version ไม่ตรงโยน `RaceLostError` และไม่เขียนทับแถว APPROVED; ตรงแล้วเขียนได้ (resend ปกติ) | cycle `zzguardtest`, request `GUARD:1` ลบก่อนและหลัง |
-| `sandbox/_verify_escalate_race.py` | 3 | owner approve ที่ cv=1 ระหว่าง escalate (`mark_escalated` -> `register_send(expected PENDING, cv=1)`) ทำให้ escalate แพ้ (`RaceLostError`) และ APPROVED ไม่หาย; แถว PENDING จริง escalate ได้ | cycle `zzescrace`, request `ESC:1` ลบก่อนและหลัง |
 | `sandbox/_verify_unique_index.py` | PASS/FAIL (ไม่นับ) | มี unique index `UX_status_one_card_per_company` (`is_unique`, filtered) และ insert แถวที่ 2 ของ (cycle, source, company) เดียวกันถูกปฏิเสธ (`IntegrityError`) | insert ใน transaction แล้ว **ROLLBACK เสมอ** (cycle `2099-01`, source `VERIFY_SRC`, บริษัท `9999`) ไม่ทิ้งแถว |
 
 ทั้งสามเขียน `approval.approval_status` จริงชั่วคราว ไม่ยิง PA exit 0 เมื่อผ่าน (`_verify_unique_index.py` พิมพ์ผลแต่ exit 0 เสมอ ต้องอ่านบรรทัด `ผล:`)
@@ -215,22 +214,8 @@
 
 ตรวจ (1) ซ้ำได้: `scripts/_e2e_verify.py snapshot 2026-11` เทียบ header ของ `card_version` ปัจจุบัน (v2) กับ view `hr` ณ ตอนนี้
 
-### 7.4 (เลิกใช้) escalate_to_admin (Flow 4)
-**เลิกใช้ (legacy) ไม่อยู่ในปฏิทินจริงแล้ว:** การ์ดทุกใบ (ใบแรกวันที่ 25 และทุกใบที่ resend รายวัน) ส่งถึง owner และ admin พร้อมกันอยู่แล้ว ส่วน escalate ส่ง `card_version`+1 ให้ admin คนเดียวทำให้การ์ด owner เป็น `STALE_CARD`; `register_tasks.ps1` ถอน task `ApprovalEscalateAdminDaily`. ใช้มือเท่านั้น และรันจริงต้องใส่ `--i-know-this-is-legacy` (ไม่งั้นพิมพ์ `REFUSED` exit 2; `--dry-run` ใช้ได้ไม่ต้องใส่; `run_daily_escalate.ps1` ต้องใช้ `-DryRun`) ข้างล่างเป็นพฤติกรรมเดิมไว้อ้างอิง (ข้ามขั้นนี้ในการทดสอบ end-to-end):
-
-- ทำเฉพาะเมื่อ `now >= (วันที่ 1 ของเดือนถัดไป 00:00 ICT) - lead_days` (default `ESCALATE_LEAD_DAYS=1`) = ตั้งแต่ 00:00 ของวันสุดท้ายของเดือน (พ.ย.: วันที่ 30, ธ.ค.: วันที่ 31). ก่อนหน้านั้นพิมพ์ `ยังไม่ถึงหน้าต่าง escalate ...` และ JSON `in_window=false` (ไม่แตะอะไร). `--force` ข้ามการเช็ก; `--lead-days N` เปลี่ยนหน้าต่าง
-- หยิบ `PENDING` ที่ `escalated_at IS NULL` เท่านั้น และต้องมี `admin_upn` ใน rule ไม่งั้น `SKIP (no admin)` (`skipped_no_admin`)
-- `--dry-run` = แผนล้วน (`[PLAN] ... จะส่งต่อให้ admin ...`, ไม่แก้ DB); `--no-send` = ทำกับ DB จริงแต่ไม่ยิง PA ไม่ export
-
-| ผลหลังรันจริง/`--no-send` | รายละเอียด |
-|---|---|
-| stdout | `ESCALATED: 2026-11/NON_SAP_UPPC:6590 v2 -> admin <UPN>` แล้ว `SENT   : ... v3 -> <admin>`; JSON `in_window=true, escalated=1, errors=0` |
-| DB | `status` ยัง `PENDING`, `card_version=3`, `escalated_at` มีค่า, `waiting=owner`, header ใหม่ `card_version=3` |
-| ผู้รับ | **admin คนเดียว** (ป้าย Escalated); การ์ด v2 ของ owner กลายเป็นใบเก่า -> callback ตอบ `STALE_CARD` |
-| รันซ้ำ | `พบ PENDING ที่ยังไม่ escalate 0 ใบ` ไม่ส่งซ้ำ |
-| ถ้า owner approve แทรกก่อน | `SKIP (owner decided)` (`skipped_race`) APPROVED ไม่หาย |
-| การกด | admin กด v3 -> `APPROVED`, `responder_role=ADMIN`, `acted_on_behalf_of=<UPN owner>` |
-
+### 7.4 (ลบแล้ว) escalate_to_admin (Flow 4)
+เลิกใช้และลบโค้ดแล้ว (`src/escalate_to_admin.py`, `run_daily_escalate.ps1`, คอลัมน์ `approval_status.escalated_at`) เพราะการ์ดทุกใบส่งถึง owner และ admin พร้อมกันอยู่แล้ว ข้ามขั้นนี้ในการทดสอบ end-to-end
 ### 7.5 วันที่ 1: `scan_unified` (Flow 5)
 
 `--cycle` ต้องเป็นรอบของการ์ด (`2026-11`) ไม่ใช่เดือนปัจจุบัน; wrapper `scheduler/run_monthly_unified.ps1` ใช้เดือนก่อนหน้าให้เองเมื่อไม่ใส่ `-Cycle`. `--cutoff` เทียบกับ `responded_at` แบบ `<` (การกดหลัง cutoff ไม่ถูกโหลดรอบนี้)
@@ -279,7 +264,7 @@
 | REJECT | `... REJECT` | `status=REJECTED` ไม่ถูกโหลด snapshot `BLOCKED` (ข้อความกลุ่ม A แสดง `<source>/<company>(REJECTED)` พร้อมแนะนำ `resubmit_card.py`) จนกว่า resubmit + approve + `scan_unified` ซ้ำ, `--force` หรือปิด rule |
 | resubmit หลัง REJECT/EXPIRED | `.venv/bin/python src/resubmit_card.py --source-key NON_SAP_UPPC --routing-value 6590 --cycle 2026-11 --dry-run` แล้วไม่ใส่ `--dry-run` (ทดสอบ DB ล้วน: `--no-send`) | `--dry-run` = `PLANNED` ไม่แก้ DB; จริง = `RESUBMITTED` `status=PENDING` `card_version`+1 `resend_count`+1 `action=RESEND` `responder_role` ว่าง ส่งถึง owner และ admin; PENDING/APPROVED = `NOT_RESUBMITTABLE`; ไม่มีการ์ด = `NOT_FOUND`. หลังกดใหม่แล้ว approve รัน `scan_unified --cycle 2026-11` ซ้ำ (และ `snapshot_unified.py --overwrite` ถ้ามีตารางของเดือนนั้นแล้ว) |
 | ปิดบริษัท | ตั้ง `routing_rule.closed_from_cycle='2026-11'` ขณะ rule ยัง active (SQL เอง) แล้ว `scan_unified` หรือ `unified_load --closures` | ผล `CLOSED` ทุกแถว ACTIVE กลายเป็น DELETED (ข้าม delete threshold); `send_monthly` ข้ามบริษัทตั้งแต่รอบนั้น |
-| ลบเกินเกณฑ์ | snapshot ที่แถวหายมากกว่า `SCAN_DELETE_MIN` (10) และเกิน 20% (หรือ `delete_threshold_pct`) ของ active | `FAILED_DELETE_THRESHOLD` ไม่แตะ target exit 1 ข้าม snapshot |
+| ลบเกินเกณฑ์ | snapshot ที่แถวหายมากกว่า `SCAN_DELETE_MIN` (10) และเกิน 20% ของ active | `FAILED_DELETE_THRESHOLD` ไม่แตะ target exit 1 ข้าม snapshot |
 
 ล้างข้อมูลของ source ทดสอบเพื่อรัน cycle ซ้ำ: `.venv/bin/python scripts/_reset_source_test_data.py NON_SAP_UPPC --system NON_SAP [--drop-table NON_SAP_202612] [--yes]` (ไม่มี `--yes` = นับอย่างเดียว) ลบ `approval_status`, `approval_log`, snapshot, แถวใน target ของ source นั้น และ `ops.source_load_status` (เก็บ `scan_load_log`) **อย่าใช้กับ source/cycle จริงที่ต้องเก็บ เช่น `NON_SAP_UPPC` รอบ `2026-11`**
 

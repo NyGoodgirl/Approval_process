@@ -41,7 +41,7 @@ Approval_POC/
 | Snapshot | `snapshot_source.py`, `sharepoint_export.py` | clone `hr` ตอนส่งการ์ด / อัป Excel ขึ้น SharePoint |
 | Merge (วันที่ 1) | `scan_unified.py`, `unified_load.py`, `wide_merge.py`, `wide_layout.py`, `snapshot_unified.py` | scan APPROVED → merge SCD2 → closure → snapshot รายเดือน, นิยามตาราง WIDE |
 | Util | `error_text.py` | `safe_error()` เก็บเฉพาะชื่อ exception + SQLSTATE (ใช้ใน `unified_load`, `scan_load`) |
-| **Legacy** | `scan_load.py`, `snapshot.py`, `escalate_to_admin.py` | อย่าใช้ในงานใหม่ `scan_load`/`snapshot` เหลือไว้ให้เทสต์เดิมรัน (`escalate_to_admin` ต้องใส่ `--i-know-this-is-legacy`) |
+| **Legacy** | `scan_load.py`, `snapshot.py` | อย่าใช้ในงานใหม่ `scan_load`/`snapshot` เหลือไว้ให้เทสต์เดิมรัน |
 
 หมายเหตุการแยกชั้น: `card_builder.py` เป็น pure Python ไม่แตะ DB · `approval_store.py` เป็นที่เดียวที่เปลี่ยนสถานะ `approval_status` ·
 `target_systems.py` และ `wide_layout.py` (`TABLES`) เป็นที่เดียวที่กำหนดชื่อตาราง (whitelist ที่ใช้ต่อ SQL) ห้ามอ่านชื่อตารางจาก config
@@ -60,7 +60,7 @@ Approval_POC/
 
 ## `scheduler/`
 แต่ละงาน 1 wrapper (`run_daily_*.ps1`, `run_monthly_*.ps1`) เรียก script ใน `src/` ลงทะเบียนด้วย `register_tasks.ps1`
-log อยู่ที่ `scheduler/logs/` (gitignore) `run_daily_escalate.ps1` และ `run_monthly_scan.ps1` เป็น legacy
+log อยู่ที่ `scheduler/logs/` (gitignore) `run_monthly_scan.ps1` เป็น legacy
 
 ## กติกาการวางไฟล์
 - โค้ดระบบใหม่ → `src/` (flat, ชื่อ snake_case ตามหน้าที่) ใช้ bootstrap `sys.path` ด้านบน; entry point ที่รันตรงมี `argparse` และ `--dry-run` ถ้าเขียนข้อมูล

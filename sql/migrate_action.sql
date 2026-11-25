@@ -7,11 +7,10 @@
      -------------------  ----------  ------------------------------------------
      PENDING              SENT        ส่งการ์ดครั้งแรก (register_send INSERT)
      PENDING              RESEND      ส่งซ้ำ: resend หลังหมดอายุ, manual resend,
-                                      resubmit, escalate ให้ admin
+                                      resubmit
      EXPIRED              EXPIRED     หมดอายุ (mark_expired)
      APPROVED / REJECTED  RESPONDED   มีคนกด (mark_decision)
 
-   escalate นับเป็น RESEND (ตัดสินใจแล้ว) — ถ้าต้องแยก ใช้ escalated_at IS NOT NULL
 
    backfill แถวเดิมจาก status + resend_count
    idempotent: รันซ้ำได้

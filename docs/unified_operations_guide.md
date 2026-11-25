@@ -116,7 +116,7 @@ exit code ของโหมด `--all` / `--closures`: 1 ถ้ามีผล 
 
 ```
 FAILED_DELETE_THRESHOLD  เมื่อ  active_before > 0  AND  del_count > SCAN_DELETE_MIN  AND  del_count > pct * active_before
-pct = source_registry.delete_threshold_pct / 100   (ถ้าตั้งไว้และไม่เป็น 0)  ไม่เช่นนั้น SCAN_DELETE_PCT
+pct = SCAN_DELETE_PCT
 ```
 
 | ตัวแปร | default |
@@ -380,7 +380,7 @@ powershell -ExecutionPolicy Bypass -File scheduler\run_monthly_unified.ps1 -Cycl
 | `ApprovalUnifiedMonthly` | วันที่ 1, 03:00 | `scan_unified.py` (ผ่าน `run_monthly_unified.ps1`, ไม่ส่ง `--force` / `--overwrite`) |
 | `ApprovalRetentionDaily` | ทุกวัน 04:00 | `retention_purge.py` |
 
-`ApprovalScanLoadMonthly` และ `ApprovalEscalateAdminDaily` ถูกเลิกใช้ (ถอนเมื่อลงทะเบียนใหม่) escalate เลิกเพราะการ์ดทุกใบส่งถึง owner และ admin พร้อมกันอยู่แล้ว และใบ escalate (admin คนเดียว, `card_version`+1) ทำให้การ์ดของ owner เป็น `STALE_CARD`; `src/escalate_to_admin.py` เก็บไว้เป็น legacy ใช้มือเท่านั้น (รันจริงต้องใส่ `--i-know-this-is-legacy` ไม่งั้น `REFUSED` exit 2; `--dry-run` ใช้ได้)
+`ApprovalScanLoadMonthly` และ `ApprovalEscalateAdminDaily` ถูกเลิกใช้ (ถอนเมื่อลงทะเบียนใหม่) escalate เลิกเพราะการ์ดทุกใบส่งถึง owner และ admin พร้อมกันอยู่แล้ว และใบ escalate (admin คนเดียว, `card_version`+1) ทำให้การ์ดของ owner เป็น `STALE_CARD`; ลบ `src/escalate_to_admin.py` และคอลัมน์ `approval_status.escalated_at` ออกแล้ว
 
 ---
 
@@ -394,7 +394,7 @@ powershell -ExecutionPolicy Bypass -File scheduler\run_monthly_unified.ps1 -Cycl
 | `FAILED_NO_SNAPSHOT` | ไม่มี header ของ `card_version` ที่ APPROVED (การ์ดเก่าก่อนมี snapshot, header ถูกลบ) | `approval.approval_snapshot_header` ของ (cycle, source, company, card_version) | ไม่มีการ fallback อ่าน `hr` สด ต้องให้ผู้ดูแลจัดการการ์ดใบนั้น (การ์ดที่ APPROVED แล้วส่งใหม่ด้วย `src/resubmit_card.py` ไม่ได้: รับเฉพาะ REJECTED/EXPIRED ผลคือ `NOT_RESUBMITTABLE`) |
 | `FAILED_SNAPSHOT_INCOMPLETE` | จำนวนแถวจริงใน snapshot ไม่เท่า `header.row_count` (ข้อมูลภาพถูกแก้/ลบ) | `SELECT COUNT(*)` ของ `approval_snapshot_<system>` เทียบ header | เหมือน `FAILED_NO_SNAPSHOT` ภาพต้องไม่ถูกแก้หลังถ่าย |
 | `FAILED_DQ` | key เป็น NULL หรือซ้ำใน snapshot | `error_message` (`N rows NULL key` / `duplicate business_key in snapshot`) | ตาราง snapshot WIDE มี `UNIQUE (snapshot_header_id, business_key)` และ `business_key NOT NULL` key ซ้ำ/NULL ใน `hr` จึงทำให้ clone ล้มตั้งแต่ตอนส่งการ์ด ผลนี้ใน merge เป็น guard สำรอง |
-| `FAILED_DELETE_THRESHOLD` | แถวที่จะถูกมาร์ค DELETED เกินเกณฑ์ (หัวข้อ 1.3) | `error_message` (`delete N/M เกินเกณฑ์`) | ตรวจว่าการลบเป็นของจริง ถ้าใช่ ปรับ `source_registry.delete_threshold_pct` หรือ `SCAN_DELETE_PCT` / `SCAN_DELETE_MIN` แล้วรัน `scan_unified` ใหม่ (การ์ดยัง APPROVED, `load_status = 'FAILED'` จึงถูกเลือกอีกครั้ง) |
+| `FAILED_DELETE_THRESHOLD` | แถวที่จะถูกมาร์ค DELETED เกินเกณฑ์ (หัวข้อ 1.3) | `error_message` (`delete N/M เกินเกณฑ์`) | ตรวจว่าการลบเป็นของจริง ถ้าใช่ ปรับ `SCAN_DELETE_PCT` / `SCAN_DELETE_MIN` แล้วรัน `scan_unified` ใหม่ (การ์ดยัง APPROVED, `load_status = 'FAILED'` จึงถูกเลือกอีกครั้ง) |
 | `FAILED_LOCK` | merge ของคู่เดียวกันกำลังรัน | process อื่นที่รัน `merge_one` | รันใหม่เมื่อ process เดิมจบ |
 | `FAILED_EXCEPTION` | error ระบบ/DB | `error_message` (ชื่อ class + SQLSTATE) และ log ของ scheduler | แก้สาเหตุแล้วรันใหม่ (transaction ถูก rollback แล้ว target ไม่เปลี่ยน) |
 | `REJECTED_OLDER_CYCLE` | รัน cycle เก่ากว่า `ops.source_load_status.last_cycle_id` | `last_cycle_id` ของคู่ | ไม่บล็อกแล้ว: `load_status = 'SKIPPED_OLDER_CYCLE'` (สถานะสุดท้าย ไม่นับ fail ไม่ถูกหยิบซ้ำ snapshot ยังถ่าย exit ไม่เป็น 1) ไม่ต้องทำอะไร เว้นแต่ข้อมูลรอบเก่านั้นควรถูกโหลดจริง (ต้องแก้มือ) |

@@ -41,9 +41,9 @@ hr.v_sap_<รหัส> / hr.v_non_sap_<ชื่อ>   (1 view = 1 source)
 | `ApprovalExpireResendDaily` | ทุกวัน 06:00 | `src/expire_and_resend.py` |
 | `ApprovalSendMonthly` | วันที่ 25 06:30 | `src/send_monthly.py` |
 | `ApprovalUnifiedMonthly` | วันที่ 1 03:00 | `src/scan_unified.py` (cycle = เดือนก่อนหน้า) |
-| `ApprovalRetentionDaily` | ทุกวัน 04:00 | `src/retention_purge.py` |
+| `ApprovalRetentionDaily` | **ปิดไว้** (ยังไม่ผ่านการทดสอบ ไม่ลงทะเบียนโดยค่าเริ่มต้น) | `src/retention_purge.py` — เปิดด้วย `register_tasks.ps1 -EnableRetention` |
 
-escalate (`ApprovalEscalateAdminDaily`) เลิกใช้แล้ว: การ์ดทุกใบส่งถึง owner และ admin พร้อมกันอยู่แล้ว
+escalate (`ApprovalEscalateAdminDaily`) เลิกใช้และลบโค้ดแล้ว: การ์ดทุกใบส่งถึง owner และ admin พร้อมกันอยู่แล้ว
 
 ---
 
@@ -80,7 +80,6 @@ Approval_POC/
 │  ├─ callback_app.py            FastAPI: รับ APPROVE/REJECT   · audit_store.py (idempotency + audit)
 │  ├─ approval_store.py          state machine ของ approval_status (conditional UPDATE)
 │  ├─ expire_and_resend.py      งานรายวัน   · resubmit_card.py (ส่งใหม่หลัง REJECT/EXPIRED, สั่งมือ)
-│  ├─ escalate_to_admin.py      [legacy] ไม่อยู่ใน scheduler แล้ว
 │  ├─ sync_routing_from_sharepoint.py   List → routing_rule   · source_discovery.py · source_registration.py
 │  ├─ snapshot_source.py         clone ตอนส่งการ์ด            · sharepoint_export.py (Excel → SharePoint)
 │  ├─ scan_unified.py            วันที่ 1: scan APPROVED → merge → closure → snapshot
@@ -134,7 +133,7 @@ macOS: ต้อง `export DYLD_LIBRARY_PATH=/opt/homebrew/opt/openssl@3/lib` �
 Copy-Item .env.example .env
 ```
 ค่าที่ต้องมี: `AZURE_SQL_*`, `CALLBACK_TOKEN`, `POWER_AUTOMATE_FLOW_URL`, `SP_TENANT`, `SP_SITE_URL`, `SP_CLIENT_ID`, `SP_CLIENT_SECRET`
-(และ `SP_DOC_LIBRARY` / `SP_ROOT_FOLDER` สำหรับ Excel) · ตัวเลือก: `SYNC_ALLOWED_DOMAINS`, `ESCALATE_LEAD_DAYS`, `EXPORT_HIDE_COLUMNS`, `SCAN_DELETE_PCT`, `SCAN_DELETE_MIN`
+(และ `SP_DOC_LIBRARY` / `SP_ROOT_FOLDER` สำหรับ Excel) · ตัวเลือก: `SYNC_ALLOWED_DOMAINS`, `EXPORT_HIDE_COLUMNS`, `SCAN_DELETE_PCT`, `SCAN_DELETE_MIN`
 > `.env` ถูก gitignore ห้าม commit ค่าจริง
 
 ### ก้าว 2 — เปิด firewall Azure SQL

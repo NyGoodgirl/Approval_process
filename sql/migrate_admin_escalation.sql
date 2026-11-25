@@ -7,7 +7,7 @@
 
    เปลี่ยนโครง 3 ตาราง:
      1) routing_rule   : + admin_upn, admin_object_id   (admin ต่อ (source, company))
-     2) approval_status: + escalated_at, responder_role
+     2) approval_status: + responder_role   (escalated_at เคยอยู่ที่นี่ ถูกลบแล้ว ดู migrate_drop_escalated_at.sql)
      3) approval_log   : + responder_role, acted_on_behalf_of  (audit ว่าใครกดจริง/แทนใคร)
 
    audit design (ตอบ "ใครรับผิดชอบ"):
@@ -34,11 +34,8 @@ IF COL_LENGTH(N'[approval].[routing_rule]', N'admin_object_id') IS NULL
 GO
 
 -- =============================================================================
--- 2) approval_status — ติดตามสถานะ escalation + ใครกดจริง
+-- 2) approval_status — ใครกดจริง
 -- =============================================================================
-IF COL_LENGTH(N'[approval].[approval_status]', N'escalated_at') IS NULL
-    ALTER TABLE [approval].[approval_status] ADD escalated_at DATETIME2(3) NULL;
-GO
 IF COL_LENGTH(N'[approval].[approval_status]', N'responder_role') IS NULL
     ALTER TABLE [approval].[approval_status] ADD responder_role NVARCHAR(16) NULL;
 GO
@@ -68,5 +65,5 @@ IF NOT EXISTS (SELECT 1 FROM sys.check_constraints
             CHECK (responder_role IS NULL OR responder_role IN ('OWNER','ADMIN'));
 GO
 
-PRINT 'admin escalation migration applied: routing_rule(+admin_upn,admin_object_id), approval_status(+escalated_at,responder_role), approval_log(+responder_role,acted_on_behalf_of).';
+PRINT 'admin escalation migration applied: routing_rule(+admin_upn,admin_object_id), approval_status(+responder_role), approval_log(+responder_role,acted_on_behalf_of).';
 GO

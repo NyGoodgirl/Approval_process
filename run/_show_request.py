@@ -73,7 +73,6 @@ def main() -> None:
          "CONVERT(varchar(19), notified_at, 120) AS notified_ict, "
          "CONVERT(varchar(19), responded_at, 120) AS responded_ict, "
          "CONVERT(varchar(19), expires_at, 120) AS expires_ict, "
-         "CONVERT(varchar(19), escalated_at, 120) AS escalated_ict, "
          "CONVERT(varchar(19), loaded_at, 120) AS loaded_ict "
          "FROM approval.approval_status WHERE request_id = ?" + cyc_sql,
          (REQUEST_ID, *cyc_par))

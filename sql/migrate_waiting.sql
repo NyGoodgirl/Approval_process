@@ -31,9 +31,9 @@ WHERE status <> 'PENDING' AND waiting IS NOT NULL;
 GO
 
 -- backfill แถว PENDING เก่าที่ยังไม่มีค่า (ใช้ config ปัจจุบัน ไม่ใช่ค่า ณ ตอนส่งจริง)
+-- waiting = owner เสมอ (คอลัมน์ escalated_at ถูกลบแล้ว ดู migrate_drop_escalated_at.sql)
 UPDATE s
-SET waiting = CASE WHEN s.escalated_at IS NOT NULL
-                   THEN r.admin_upn ELSE r.approver_upn END
+SET waiting = r.approver_upn
 FROM [approval].[approval_status] s
 JOIN [approval].[routing_rule] r
   ON r.source_key = s.source_key AND r.routing_value = s.routing_value

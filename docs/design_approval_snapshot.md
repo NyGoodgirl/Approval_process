@@ -150,7 +150,7 @@ CLI สำหรับ debug: `py src/snapshot_source.py --source-key SAP_0250 -
 - clone ก่อนยิง PA เสมอ การ์ดจึงถือยอดจากภาพเดียวกับที่ merge จะใช้
 - ถ้า PA ล้มหลัง clone ภาพที่ค้างไม่มีผลเสีย (ไม่มี status อ้างถึง) retry ที่ version เดิมได้ `ALREADY_EXISTS`
 - `--no-send` ของ `send_card` (= `send_card(dry_run=True)`) ข้ามเฉพาะการยิง Power Automate (และการ export) **ยังเขียน snapshot + header + แถว PENDING** แล้วพิมพ์คำเตือน. `--dry-run` เป็นแผนล้วน (`plan_send`) ไม่เขียนอะไร
-- resend หลังหมดอายุ และ `resubmit_card` (หลัง REJECTED/EXPIRED, `card_version`+1) ผ่านทาง `send_card` เดียวกัน (escalate เลิกใช้แล้ว) จึงถ่ายภาพใหม่ทุกครั้ง
+- resend หลังหมดอายุ และ `resubmit_card` (หลัง REJECTED/EXPIRED, `card_version`+1) ผ่านทาง `send_card` เดียวกัน จึงถ่ายภาพใหม่ทุกครั้ง
 
 ---
 

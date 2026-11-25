@@ -176,8 +176,8 @@ callback ตรวจว่าผู้กดคือ owner หรือ admin 
 และต้องตั้งใน config ของ prod เอง ไม่คัดลอก `.env` ไป
 
 ผู้รับการ์ด: `send_card.py` ส่งแยกรายผู้รับ (owner เสมอ และ admin ถ้ามีใน `routing_rule`) คนละ `event_id` ใครกดก่อนชนะ
-คนที่สองได้ `REJECTED_STAMP` (`NOT_PENDING`) ส่วนคนเดิมกดซ้ำได้ `DUPLICATE_IGNORED`. การ์ด escalate (ส่ง admin คนเดียวเป็น `card_version` ใหม่ ทำให้การ์ดใบเดิมของ owner เป็น `STALE_CARD`)
-**เลิกใช้แล้ว (legacy)** เพราะการ์ดทุกใบส่งถึง owner และ admin พร้อมกันอยู่แล้ว. `request_id` ประกอบเองเป็น `<source_key>:<routing_value>` (ไม่มี option `--request-id`)
+คนที่สองได้ `REJECTED_STAMP` (`NOT_PENDING`) ส่วนคนเดิมกดซ้ำได้ `DUPLICATE_IGNORED`. การ์ด escalate เดิม (ส่ง admin คนเดียวเป็น `card_version` ใหม่ ทำให้การ์ดใบเดิมของ owner เป็น `STALE_CARD`)
+**เลิกใช้และลบโค้ดแล้ว** เพราะการ์ดทุกใบส่งถึง owner และ admin พร้อมกันอยู่แล้ว. `request_id` ประกอบเองเป็น `<source_key>:<routing_value>` (ไม่มี option `--request-id`)
 
 แถวใน `approval_log` ของคนที่กดทีหลัง/ใบเก่า/หมดอายุ บันทึกเป็น `IGNORED` (ไม่ใช่ `COMPLETED`) โดยเหตุผลอยู่ที่ `error_type`
 — ผลจริงของคำขอดูที่ `approval_status` (ดู `sql/migrate_approval_log_ignored.sql`)

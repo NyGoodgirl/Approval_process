@@ -53,7 +53,7 @@ GO
 -- IF NOT EXISTS (SELECT 1 FROM approval.source_registry WHERE source_key = 'SOURCE_X')
 -- INSERT INTO approval.source_registry
 --   (source_key, source_system, source_table, routing_col, id_col, approval_type,
---    active, src_view, expected_refresh_days, grace_days, delete_threshold_pct)
+--    active, src_view, expected_refresh_days, grace_days)
 -- VALUES
 --   ('SOURCE_X', 'NON_SAP', 'dbo.ods_source_x', 'company_code', 'business_key', 'HR',
 --    1, 'dbo.ods_source_x', 30, 0, 20.00);

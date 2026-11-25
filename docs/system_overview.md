@@ -25,7 +25,7 @@
 | Power Automate (PA) | รับ payload จาก `send_card` แล้วส่งการ์ดถึงผู้รับ; ยิงผลที่กดกลับมาที่ callback |
 | FastAPI callback (`src/callback_app.py`) | รับผล APPROVE/REJECT (Bearer token) |
 | Microsoft Graph (app-only) | อ่าน/เขียนสถานะ SharePoint List และอัปโหลดไฟล์ Excel ให้ปุ่ม "View records" |
-| Windows Task Scheduler (`scheduler/`) | รันงานอัตโนมัติ 5 งาน (หัวข้อ 3) |
+| Windows Task Scheduler (`scheduler/`) | รันงานอัตโนมัติ 4 งาน (retention ปิดไว้ ยังไม่ทดสอบ) (หัวข้อ 3) |
 
 ---
 
@@ -64,14 +64,14 @@ dbo.NON_SAP_<yyyyMM> | dbo.SAP_<yyyyMM>
 
 | เมื่อไร | งาน (Task) | คำสั่ง | ทำอะไร |
 |---|---|---|---|
-| ทุกวัน 04:00 | `ApprovalRetentionDaily` | `src/retention_purge.py` | ลบแถว log/snapshot เก่า (หัวข้อ 9) |
+| ปิดไว้ (ปกติ 04:00) | `ApprovalRetentionDaily` | `src/retention_purge.py` | ลบแถว log/snapshot เก่า — ยังไม่ผ่านการทดสอบ จึงไม่ลงทะเบียนโดยค่าเริ่มต้น (เปิดด้วย `register_tasks.ps1 -EnableRetention`) |
 | ทุกวัน 05:30 | `ApprovalSyncConfigDaily` | `src/sync_routing_from_sharepoint.py` | List → `routing_rule` (หัวข้อ 4) |
 | ทุกวัน 06:00 | `ApprovalExpireResendDaily` | `src/expire_and_resend.py` | การ์ดหมดอายุ → ส่งใบใหม่ (หัวข้อ 6) |
 | วันที่ 25 06:30 | `ApprovalSendMonthly` | `src/send_monthly.py` | ส่งการ์ดใบแรกของรอบให้ทุกบริษัทที่ active (หัวข้อ 5) |
 | วันที่ 1 03:00 | `ApprovalUnifiedMonthly` | `src/scan_unified.py` | merge + ปิดบริษัท + snapshot รายเดือน (หัวข้อ 8) |
 
 > wrapper `scheduler/run_monthly_unified.ps1` ใช้ **เดือนก่อนหน้า** เป็น cycle เมื่อไม่ส่ง `-Cycle` (ดู `scheduler/README.md`)
-> task ที่เลิกใช้และ `register_tasks.ps1` ถอนออกให้: `ApprovalEscalateAdminDaily` (escalate, หัวข้อ 7) และ `ApprovalScanLoadMonthly` (legacy)
+> task ที่เลิกใช้และ `register_tasks.ps1` ถอนออกให้: `ApprovalEscalateAdminDaily` (escalate ลบโค้ดแล้ว หัวข้อ 7) และ `ApprovalScanLoadMonthly` (legacy)
 
 ---
 
@@ -167,7 +167,7 @@ register_send ─► PENDING ─► APPROVED ─► (scan_unified: load_status =
 
 ---
 
-## 7. งานรายวัน: expire / resend (และ escalate ที่เลิกใช้)
+## 7. งานรายวัน: expire / resend
 
 **`expire_and_resend`** (06:00): หยิบการ์ด `PENDING` ที่ `expires_at <= now + 60 นาที` (grace, `--grace-minutes`; กันการ์ดที่ `expires_at` เลย 06:00 ไปไม่กี่วินาทีถูกข้ามไปอีกวัน) →
 `mark_expired` (atomic) → ถ้ายังไม่ถึงวันที่ 1 ของเดือนถัดจาก cycle: ส่งใหม่ผ่าน `send_card` เป็น `card_version+1`
@@ -176,11 +176,10 @@ register_send ─► PENDING ─► APPROVED ─► (scan_unified: load_status =
 แต่ละ error มี `card_left: EXPIRED` และ `fix` = คำสั่ง `resubmit_card` ที่พร้อมรัน (หัวข้อ 7.1) แก้สาเหตุก่อนแล้วรันคำสั่งนั้น
 exit code: **0** ไม่มี error (ใบที่แพ้ race กับ callback ไม่นับ) · **1** มี resend ล้มอย่างน้อย 1 ใบ (wrapper `run_daily_expire.ps1` พิมพ์คำเตือน)
 
-**`escalate_to_admin` — เลิกใช้ (legacy, ไม่อยู่ใน scheduler)** การ์ดทุกใบ (ส่งครั้งแรกและส่งใหม่ทุกวัน) ส่งถึง owner และ admin พร้อมกันอยู่แล้ว
-ส่วน escalate ส่งการ์ดใบใหม่ (`card_version+1`) ให้ admin คนเดียว ทำให้การ์ดของ owner เป็น `STALE_CARD` โดยไม่ได้ใบใหม่ จึงเลิกใช้
-โค้ดยังอยู่สำหรับรันมือ (`src/escalate_to_admin.py`; ต้องใส่ `--i-know-this-is-legacy` ไม่งั้นพิมพ์ `REFUSED` แล้ว exit 2, `--dry-run` ใช้ได้โดยไม่ต้องใส่) และคอลัมน์ `approval_status.escalated_at` ยังอยู่แต่ไม่มีงานตั้งค่าแล้ว
+**escalate — เลิกใช้และลบแล้ว** การ์ดทุกใบ (ส่งครั้งแรกและส่งใหม่ทุกวัน) ส่งถึง owner และ admin พร้อมกันอยู่แล้ว
+ส่วน escalate เดิมส่งการ์ดใบใหม่ (`card_version+1`) ให้ admin คนเดียว ทำให้การ์ดของ owner เป็น `STALE_CARD` โดยไม่ได้ใบใหม่ จึงลบ `src/escalate_to_admin.py` และคอลัมน์ `approval_status.escalated_at` (`sql/migrate_drop_escalated_at.sql`)
 
-| flag | `expire_and_resend` (และ `resubmit_card`, `escalate_to_admin`) |
+| flag | `expire_and_resend` (และ `resubmit_card`) |
 |---|---|
 | `--dry-run` | แผนล้วน (`[PLAN] ...`) ไม่เขียน DB ไม่ส่งอะไร |
 | `--no-send` | ทำกับ DB จริง (EXPIRED + clone + บันทึกการ์ดใหม่) แต่ไม่ยิง PA — ใช้ทดสอบ |
@@ -217,7 +216,7 @@ exit code: **0** ไม่มี error (ใบที่แพ้ race กับ 
 | 5 | มี snapshot header ของ cv นั้น / จำนวนแถวจริง = `header.row_count` | `FAILED_NO_SNAPSHOT` / `FAILED_SNAPSHOT_INCOMPLETE` |
 | 6 | DQ: `business_key`/`company_code` NULL หรือ `business_key` ซ้ำ | `FAILED_DQ` |
 | 7 | snapshot ว่าง (0 แถว) | `SKIPPED_EMPTY_SOURCE` (ไม่แตะ target) |
-| 8 | delete threshold: จะปิดแถวมากกว่า `SCAN_DELETE_MIN` (10) **และ** มากกว่า `SCAN_DELETE_PCT` (20%) ของ ACTIVE (หรือ `source_registry.delete_threshold_pct`) | `FAILED_DELETE_THRESHOLD` |
+| 8 | delete threshold: จะปิดแถวมากกว่า `SCAN_DELETE_MIN` (10) **และ** มากกว่า `SCAN_DELETE_PCT` (20%) ของ ACTIVE | `FAILED_DELETE_THRESHOLD` |
 | 9 | exception อื่น | `FAILED_EXCEPTION` (เก็บเฉพาะชื่อ exception + SQLSTATE) |
 | ผ่านทั้งหมด | merge ใน transaction เดียว | `LOADED` |
 
@@ -251,7 +250,7 @@ exit code: **0** ไม่มี error (ใบที่แพ้ race กับ 
 
 | งาน | รายละเอียด |
 |---|---|
-| retention (`src/retention_purge.py`, 04:00) | ลบ `scan_load_log`, `approval_log` และ snapshot ของการ์ดที่จบแล้ว (REJECTED, EXPIRED, APPROVED+LOADED) ที่เก่ากว่า 365 วัน (`--days`, ขั้นต่ำ 30) ทีละ batch; มี `--dry-run` |
+| retention (`src/retention_purge.py`, **ปิดไว้ ยังไม่ทดสอบ**) | ลบ `scan_load_log`, `approval_log` และ snapshot ของการ์ดที่จบแล้ว (REJECTED, EXPIRED, APPROVED+LOADED) ที่เก่ากว่า 365 วัน (`--days`, ขั้นต่ำ 30) ทีละ batch; มี `--dry-run` |
 | freshness | `ops.source_load_status` (ผลโหลดล่าสุดต่อ source+company) และ view `ops.v_source_freshness` / `ops.v_source_sla_history` (flag `NEVER_LOADED`/`CLOSED`/`FAILING`/`STALE`/`OK`) ครอบคลุมทั้ง SAP และ NON_SAP (คอลัมน์ `source_system`) |
 | ประวัติผู้อนุมัติ | `approval.routing_rule_history` (ค่าเดิม/ใหม่ + ใครแก้ใน List) |
 

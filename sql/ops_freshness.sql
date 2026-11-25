@@ -4,7 +4,7 @@
    idempotent:
    - ops schema
    - ops.source_load_status (PK (source_key, company_code), CS_AS, CK cycle)
-   - approval.source_registry เพิ่ม src_view, expected_refresh_days, grace_days, delete_threshold_pct
+   - approval.source_registry เพิ่ม src_view, expected_refresh_days, grace_days
    - approval.routing_rule เพิ่ม closed_from_cycle + CK format
    - seed src_view ให้ HR_POSITION = 'src.v_HR_POSITION'
    - ops.v_source_freshness (ปัจจุบัน + SLA flag: NEVER_LOADED/CLOSED/FAILING/STALE/OK)
@@ -55,9 +55,6 @@ GO
 IF COL_LENGTH(N'[approval].[source_registry]', N'grace_days') IS NULL
     ALTER TABLE [approval].[source_registry]
         ADD grace_days INT NOT NULL CONSTRAINT DF_reg_grace_days DEFAULT (0);
-GO
-IF COL_LENGTH(N'[approval].[source_registry]', N'delete_threshold_pct') IS NULL
-    ALTER TABLE [approval].[source_registry] ADD delete_threshold_pct DECIMAL(5,2) NULL;
 GO
 
 -- -----------------------------------------------------------------------------
