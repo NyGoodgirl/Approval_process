@@ -126,7 +126,6 @@ snapshot ที่ `row_count = 0` (header มีแต่ไม่มีแถ�
 | `ops.source_load_status` (PK source_key, company_code) | `last_cycle_id` (ไม่ถอยหลัง), `last_result`, `last_loaded_at`, `last_attempt_at`, `source_as_of`, `active_rows` |
 
 `ops.v_source_freshness` (flag `NEVER_LOADED`/`CLOSED`/`FAILING`/`STALE`/`OK`) ครอบคลุมทั้ง NON_SAP และ SAP (ไม่กรองระบบ) มีคอลัมน์ `source_system = COALESCE(routing_rule.source_system, source_registry.source_system)` ตาม `sql/ops_freshness.sql` (migration `sql/migrate_freshness_all_systems.sql`)
-(ตรวจกับ DB จริงแล้วว่า view มีเงื่อนไขนี้ → source แบบ SAP ไม่ปรากฏใน view นี้)
 
 หมายเหตุ dry-run: `scan_unified --dry-run` ไม่ merge/ไม่ mark/ไม่ snapshot แต่ guard ที่ล้มก่อนถึงขั้น dry-run (เช่น `NO_CONFIG`, `FAILED_NO_SNAPSHOT`, `FAILED_DQ`) ยังเขียนแถวลง `scan_load_log`
 (และ `FAILED_*` ตั้ง `ops.source_load_status`) ตามโค้ดของ `merge_one`

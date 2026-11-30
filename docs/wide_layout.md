@@ -58,7 +58,7 @@ SharePoint List ──sync──► routing_rule (ผู้อนุมัติ
                                    │
 วันที่ 25  send_monthly → send_card ──► อ่าน hr.v_* ของบริษัทนั้น ──► approval_snapshot_<non_sap|sap> (ภาพที่ผู้อนุมัติเห็น)
                                    └──► การ์ด (จำนวนแถว + ปุ่ม View = ไฟล์ Excel จาก snapshot) ถึง owner และ admin พร้อมกัน
-ผู้อนุมัติกด ──► callback ──► approval_status = APPROVED / REJECTED
+ผู้อนุมัติกด ──► PA เขียน item ลง List ApprovalLog ──► callback_app (ทุก 30 นาที) อ่านแล้วบันทึก approval_status = APPROVED / REJECTED
 วันที่ 1 ของเดือนถัดไป   scan_unified --cycle <รอบของการ์ด> ──► merge จาก snapshot (cv ที่ถูก APPROVE) เข้า dbo.non_sap_target / dbo.sap_target
                           ──► ปิดบริษัทที่ถึงรอบ ──► snapshot รายเดือน NON_SAP_<yyyyMM> / SAP_<yyyyMM>
 ```

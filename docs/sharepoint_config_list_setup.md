@@ -125,15 +125,14 @@ SYNC_ENTRA_LOOKUP=0                                       # 0 = UPN เท่า
   แทน หรือรัน `--deactivate-missing` เมื่อตั้งใจจริง (ปิดเฉพาะ source ที่มีแถวผ่านการตรวจในรอบนั้น; ปฏิเสธการรัน (exit 2) ถ้า List ว่าง)
 - **ปิดบริษัทจริง (ข้อมูลใน target ถูกมาร์ค DELETED):** `Active = No` ไม่ทำให้ข้อมูลเปลี่ยน. ต้องตั้ง `routing_rule.closed_from_cycle` ด้วย SQL **ขณะ rule ยัง active**
   รันงานปิด (`scan_unified` ของรอบนั้น หรือ `unified_load.py --closures`) จนได้ผล `CLOSED` แล้วจึงตั้ง `Active = No` — ดู `docs/wide_layout.md` หัวข้อ 11
-- **ตั้ง `Active = No` ขณะมีการ์ด PENDING ค้าง:** callback ปฏิเสธการกดด้วย `NO_ROUTING_CONFIG` (rule ไม่ active) และ `expire_and_resend`/`resubmit_card`
+- **ตั้ง `Active = No` ขณะมีการ์ด PENDING ค้าง:** `callback_app` ปฏิเสธผลที่กดด้วย `NO_ROUTING_CONFIG` (rule ไม่ active) และ `expire_and_resend`/`resubmit_card`
   ส่งการ์ดต่อไม่ได้ (`send_card` ตอบ "ไม่พบ config") (บันทึก error; การ์ดที่หมดอายุแล้วค้าง `EXPIRED`)
-- **โหมด UPN (`SYNC_ENTRA_LOOKUP=0`, ค่าเริ่มต้นของ POC):** ไม่ค้นหา Entra และไม่เก็บ object id
-  เพราะอีเมลอนุมัติใน flow ปัจจุบันไม่บอกว่าใครกด callback จึงเทียบด้วยอีเมล (ต้องตั้ง `CALLBACK_ALLOW_UPN_FALLBACK=1` ที่ฝั่ง callback)
-  ไม่ต้องใช้สิทธิ์ `User.Read.All`
-- **โหมด object id (`SYNC_ENTRA_LOOKUP=1`, สำหรับ prod):** เมื่อมี object id แล้ว callback จะเทียบ object id เท่านั้น
-  Power Automate ต้องส่ง `responder_object_id` ของคนที่กดมาด้วย ไม่งั้นการกดทุกครั้งจะถูกปฏิเสธ
-  และผู้อนุมัติต้องเป็นบัญชีใน tenant เดียวกัน (หรือ guest)
-- **เปลี่ยน owner/admin ขณะมีการ์ด PENDING ค้าง:** คนใหม่ไม่ได้รับการ์ดใบเดิม และคนเก่ากดไม่ได้แล้ว (callback อ่านสิทธิ์จาก `routing_rule` ตอนกด)
+- **การตรวจสิทธิ์ผู้กด:** `callback_app.py` เทียบ `responder_email` ที่ PA เขียนลง List `ApprovalLog` กับ `approver_upn` / `admin_upn` ใน `routing_rule` เท่านั้น
+  (รองรับผู้อนุมัติต่าง tenant) ไม่ใช้ object id และไม่มี token/HTTP แล้ว ตัวแปร `CALLBACK_*` เลิกใช้
+- **โหมด UPN (`SYNC_ENTRA_LOOKUP=0`, ค่าเริ่มต้น):** sync ไม่ค้นหา Entra และไม่เก็บ object id ไม่ต้องใช้สิทธิ์ `User.Read.All`
+- **โหมด object id (`SYNC_ENTRA_LOOKUP=1`):** sync หา object id และตรวจว่าบัญชียังเปิดใช้งาน แล้วเก็บใน `routing_rule`
+  ค่านี้ใช้ตรวจบัญชีตอน sync เท่านั้น ไม่มีผลกับการตรวจสิทธิ์ตอนกดอนุมัติ
+- **เปลี่ยน owner/admin ขณะมีการ์ด PENDING ค้าง:** คนใหม่ไม่ได้รับการ์ดใบเดิม และคนเก่ากดไม่ได้แล้ว (`callback_app` อ่านสิทธิ์จาก `routing_rule` ตอนประมวลผลผลที่กด)
   job จะแจ้งเตือนใน log (`[WARN]`) ให้ resend ด้วยมือ (`run/_manual_resend.py`). เพราะ sync รันก่อนรอบส่งการ์ด กรณีนี้จึงเกิดน้อย
 - เพิ่มบริษัทใหม่: ข้อมูลของบริษัทต้องเข้า `hr` (และมี view ตามแบบแผน) ก่อน ไม่งั้นแถวถูกปฏิเสธ — ดู `docs/wide_layout.md` หัวข้อ 5 และ 11
 - รหัส exit: `0` ปกติ, `1` มีแถวถูกปฏิเสธ (ดู SyncMessage; `--dry-run` ก็คืน 1 เมื่อมีแถวถูกปฏิเสธ), `2` ล้มเหลว (เช่น Graph เข้าไม่ได้, หรือ `--deactivate-missing` แต่ List ว่าง)

@@ -230,7 +230,7 @@ powershell -ExecutionPolicy Bypass -File scheduler\register_tasks.ps1
 | `scanlog.ps1`, `show-log.ps1`, `status.ps1` | ใช้ได้บางส่วน: บางตัวอ่าน `hr_position_target` / ตั้งต้นจาก `DEMO_`/`HR_POSITION` ให้ใช้ SQL หัวข้อ 8 แทน |
 | `scan.ps1`, `snapshot.ps1` | **legacy** (`scan_load.py` / `snapshot.py` → `hr_position_target`) ไม่ใช่เส้นทางจริง |
 | `_manual_resend.py` | ใช้ได้: ส่งการ์ด PENDING ใบใหม่ (`card_version+1`) เมื่อผู้รับไม่ได้รับการ์ด `py run\_manual_resend.py --cycle 2026-11 --request SAP_0250:0250 [--dry-run | --no-send]` (`--dry-run` = ดูแผนว่าจะ bump เป็น cv+1 ไม่เขียนอะไร; `--no-send` = bump + บันทึกการ์ดใหม่แต่ไม่ยิง PA) (ตัวอย่าง `HR_POSITION` ใน docstring ใช้ไม่ได้) |
-| `demo.ps1`, `demo-merge.ps1`, `demo-unified.ps1` | **ใช้ไม่ได้/legacy**: อ้าง source `HR_POSITION` หรือ `DEMO_*` แบบ 7 คอลัมน์ (`HR_POSITION` ถูกเลิกใช้แล้ว) |
+| `demo.ps1`, `demo-merge.ps1` | **ใช้ไม่ได้/legacy**: อ้าง source `HR_POSITION` หรือ `DEMO_*` แบบ 7 คอลัมน์ (`HR_POSITION` ถูกเลิกใช้แล้ว) |
 
 ลำดับทดสอบ และสคริปต์ที่ยังใช้ได้/ใช้ไม่ได้ทั้งหมด: `sandbox/TEST_LADDER.md`
 
