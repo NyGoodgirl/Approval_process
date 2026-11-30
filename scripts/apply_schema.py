@@ -1,10 +1,10 @@
-"""รัน sql/schema.sql ลง Azure SQL อัตโนมัติ (ก้าว 4 ใน README).
+"""รัน sql/schema.sql ลง Azure SQL อัตโนมัติ (ก้าว 3 ใน README).
 
 รัน: py scripts/apply_schema.py
 
 - แยก batch ด้วย 'GO' (pyodbc ส่งทีละ batch ไม่ได้ส่ง GO ตรงๆ)
 - idempotent: schema.sql เช็ค IF NOT EXISTS อยู่แล้ว รันซ้ำได้
-- จบแล้วตรวจว่าได้ครบ 5 ตารางใต้ schema approval
+- จบแล้วตรวจว่าได้ครบ 7 ตารางใต้ schema approval
 """
 
 from __future__ import annotations
@@ -22,6 +22,8 @@ _EXPECTED_TABLES = {
     "source_registry",
     "routing_rule",
     "target_field_map",
+    "scan_load_log",
+    "routing_rule_history",
 }
 
 
@@ -87,7 +89,7 @@ def main() -> int:
     if missing:
         print(f"\n[WARN] ยังขาด: {', '.join(sorted(missing))}", file=sys.stderr)
         return 1
-    print("\n[OK] ครบ 5 ตารางตามที่ต้องการ")
+    print(f"\n[OK] ครบ {len(_EXPECTED_TABLES)} ตารางตามที่ต้องการ")
     return 0
 
 

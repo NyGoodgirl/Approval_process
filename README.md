@@ -149,14 +149,20 @@ py scripts/apply_schema.py              # สร้างตารางใน s
 
 | ลำดับ | ไฟล์ | หน้าที่ |
 |---|---|---|
-| 1 | `sql/migrate_scan_load_log_collation.sql` | `scan_load_log` + คอลัมน์ `source_key` (CS_AS) |
-| 2 | `sql/ops_freshness.sql` | `ops.source_load_status` + views |
-| 3 | `sql/approval_snapshot.sql` | `approval_snapshot_header` (+ ตาราง 7 คอลัมน์แบบ legacy); ไฟล์รายงานสถานะ RCSI/snapshot isolation ซึ่งต้องเปิดก่อน deploy |
-| 4 | `sql/migrate_registry_layout.sql` | `source_registry.layout` |
-| 5 | `sql/wide_non_sap.sql`, `sql/wide_sap.sql` | ตาราง WIDE (ไม่ต้องมี `hr` ตอนติดตั้ง) |
-| 6 | `sql/migrate_approval_log_ignored.sql` | เพิ่มค่า `IGNORED` ให้ `approval_log` (DB ที่สร้างก่อนหน้านี้ต้องรัน) |
-| 7 | `sql/migrate_freshness_all_systems.sql` | `ops.v_source_freshness` ครอบคลุม SAP (DB ที่สร้างก่อนหน้านี้ต้องรัน) |
-| 8 | `sql/migrate_status_sent_to_older_cycle.sql` | `approval_status.sent_to` + `load_status` `SKIPPED_OLDER_CYCLE` (DB ที่สร้างก่อนหน้านี้ต้องรัน) |
+| 1 | `sql/target_hr_position.sql` | สร้าง `approval.scan_load_log` และ `approval_status.loaded_at` / `load_status` สำหรับ DB ที่สร้างก่อนที่ `schema.sql` จะรวมส่วนนี้ ไฟล์นี้แก้ PK และ seed `dbo.hr_position` ด้วย จึงต้องรัน `sql/seed_source_hr.sql` ก่อน DB ใหม่ที่รัน `apply_schema.py` แล้วข้ามได้ |
+| 2 | `sql/migrate_scan_load_log_collation.sql` | `scan_load_log` + คอลัมน์ `source_key` (CS_AS) |
+| 3 | `sql/ops_freshness.sql` | `ops.source_load_status` + views |
+| 4 | `sql/approval_snapshot.sql` | `approval_snapshot_header` (+ ตาราง 7 คอลัมน์แบบ legacy); ไฟล์รายงานสถานะ RCSI/snapshot isolation ซึ่งต้องเปิดก่อน deploy |
+| 5 | `sql/migrate_registry_layout.sql` | `source_registry.layout` |
+| 6 | `sql/wide_non_sap.sql`, `sql/wide_sap.sql` | ตาราง WIDE (ไม่ต้องมี `hr` ตอนติดตั้ง) |
+| 7 | `sql/migrate_approval_log_ignored.sql` | เพิ่มค่า `IGNORED` ให้ `approval_log` (DB ที่สร้างก่อนหน้านี้ต้องรัน) |
+| 8 | `sql/migrate_freshness_all_systems.sql` | `ops.v_source_freshness` ครอบคลุม SAP (DB ที่สร้างก่อนหน้านี้ต้องรัน) |
+| 9 | `sql/migrate_company_name.sql` | `routing_rule.company_name` / `company_short_name` / `source_system` และ `approval_status.company_name` (DB ที่สร้างก่อนหน้านี้ต้องรัน) |
+| 10 | `sql/migrate_unique_card_per_company.sql` | unique index `UX_status_one_card_per_company` (1 บริษัท = 1 การ์ดต่อรอบ) ต้องไม่มีคู่ซ้ำอยู่ก่อน (DB ที่สร้างก่อนหน้านี้ต้องรัน) |
+| 11 | `sql/migrate_routing_rule_history.sql` | `approval.routing_rule_history` เก็บประวัติเปลี่ยน owner/admin ที่ sync เขียน (DB ที่สร้างก่อนหน้านี้ต้องรัน) |
+| 12 | `sql/migrate_status_sent_to_older_cycle.sql` | `approval_status.sent_to` + `load_status` `SKIPPED_OLDER_CYCLE` (DB ที่สร้างก่อนหน้านี้ต้องรัน) |
+
+DB ใหม่: `apply_schema.py` สร้าง 7 ตารางใน schema `approval` (`approval_status`, `approval_log`, `source_registry`, `routing_rule`, `target_field_map`, `scan_load_log`, `routing_rule_history`) พร้อมคอลัมน์ `load_status` / `company_name` / `source_system` และ unique index ของการ์ดต่อบริษัทในครั้งเดียว แถว 1, 9, 10, 11 จึงเป็นของ DB ที่สร้างไว้ก่อนหน้านี้ (รันซ้ำได้ ไม่ทำอะไรถ้ามีแล้ว)
 
 legacy (เฉพาะถ้าจะรันเทสต์ CANONICAL เดิม): `sql/non_sap_target.sql`, `sql/sap_target.sql`, `sql/ods_sources.sql`, `sql/seed_source_hr.sql`, `sql/target_hr_position.sql`
 ตารางใน `hr` ที่ทีม data โหลด + view `v_*` ต้องมีก่อนลงทะเบียน source

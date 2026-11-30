@@ -95,6 +95,9 @@ BEGIN
         waiting             NVARCHAR(256)   NULL,  -- PENDING: การ์ดส่งไปรอใคร (snapshot; NULL เมื่อจบแล้ว)
         action              NVARCHAR(16)    NULL,  -- SENT / RESEND / EXPIRED / RESPONDED (ดู migrate_action.sql)
         sent_to             NVARCHAR(32)    NULL,  -- ผู้รับที่ PA รับการ์ดใบล่าสุดจริง OWNER,ADMIN / OWNER / ADMIN (NULL = ไม่ได้ส่ง; migrate_status_sent_to_older_cycle.sql)
+        company_name        NVARCHAR(256)   NULL,  -- ชื่อบริษัท (เติมตอนส่งการ์ดจาก routing_rule; migrate_company_name.sql)
+        loaded_at       DATETIME2(3)    NULL,      -- เวลาที่ scan/merge โหลดเข้า target (target_hr_position.sql)
+        load_status         NVARCHAR(32)    NULL,  -- LOADED / FAILED / SKIPPED_EMPTY_SOURCE / SUPERSEDED / SKIPPED_OLDER_CYCLE (NULL = ยังไม่ถึงรอบโหลด)
         updated_at      DATETIME2(3)    NOT NULL CONSTRAINT DF_status_updated_at DEFAULT (DATEADD(HOUR,7,SYSUTCDATETIME())),
         CONSTRAINT PK_approval_status PRIMARY KEY (cycle_id, request_id)
     );
@@ -116,6 +119,15 @@ IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_status_loadable'
     CREATE INDEX IX_status_loadable
         ON [approval].[approval_status] (status, responded_at)
         INCLUDE (target_table, source_key, routing_value);
+GO
+-- unique: 1 company = 1 การ์ด/รอบ ที่ชั้น DB (migrate_unique_card_per_company.sql)
+--   PK คือ (cycle_id, request_id) ซึ่งไม่มี company; request_id เป็น free-form จึงต้องมี index นี้กันการ์ดซ้ำ
+--   filtered: ครอบเฉพาะแถวที่มี source_key และ routing_value (ต้อง QUOTED_IDENTIFIER ON ตามที่ตั้งไว้ต้นไฟล์)
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'UX_status_one_card_per_company'
+               AND object_id = OBJECT_ID(N'[approval].[approval_status]'))
+    CREATE UNIQUE INDEX UX_status_one_card_per_company
+        ON [approval].[approval_status] (cycle_id, source_key, routing_value)
+        WHERE source_key IS NOT NULL AND routing_value IS NOT NULL;
 GO
 
 -- =============================================================================
@@ -196,12 +208,48 @@ BEGIN
         admin_object_id     NVARCHAR(64)    NULL,      -- Entra object id ของ admin (authz ตอนกดแทน)
         target_table        NVARCHAR(256)   NOT NULL,
         active              BIT             NOT NULL CONSTRAINT DF_rule_active DEFAULT (1),
+        company_name        NVARCHAR(256)   NULL,      -- ชื่อบริษัทเต็ม (migrate_company_name.sql)
+        company_short_name  NVARCHAR(128)   NULL,      -- ชื่อย่อ
+        source_system       NVARCHAR(16)    NULL,      -- SAP / NON_SAP ต่อบริษัท (NULL = ใช้ของ source_registry)
         updated_at      DATETIME2(3)    NOT NULL CONSTRAINT DF_rule_updated_at DEFAULT (DATEADD(HOUR,7,SYSUTCDATETIME())),
         CONSTRAINT PK_routing_rule PRIMARY KEY (source_key, routing_value),
         CONSTRAINT FK_rule_source_key FOREIGN KEY (source_key)
             REFERENCES [approval].[source_registry] (source_key)
     );
 END
+GO
+
+-- =============================================================================
+-- 4b) routing_rule_history — ประวัติการเปลี่ยน owner/admin (migrate_routing_rule_history.sql)
+--     sync_routing_from_sharepoint.py เขียนแถวทุกครั้งที่ routing_rule ถูกเพิ่ม/แก้/ปิด
+--     append-only (ไม่ UPDATE/DELETE); ไม่มี FK เพื่อให้ประวัติอยู่ต่อแม้ rule ถูกลบ
+-- =============================================================================
+IF OBJECT_ID(N'[approval].[routing_rule_history]', N'U') IS NULL
+BEGIN
+    CREATE TABLE [approval].[routing_rule_history] (
+        history_id        BIGINT IDENTITY(1,1) NOT NULL,
+        source_key        NVARCHAR(128)  COLLATE Latin1_General_100_CS_AS NOT NULL,
+        routing_value     NVARCHAR(256)  COLLATE Latin1_General_100_CS_AS NOT NULL,
+        change_type       NVARCHAR(16)   NOT NULL,   -- INSERT / UPDATE / DEACTIVATE
+        old_approver_upn  NVARCHAR(256)  NULL,
+        new_approver_upn  NVARCHAR(256)  NULL,
+        old_admin_upn     NVARCHAR(256)  NULL,
+        new_admin_upn     NVARCHAR(256)  NULL,
+        old_active        BIT            NULL,
+        new_active        BIT            NULL,
+        changed_by        NVARCHAR(256)  NULL,       -- SharePoint "Modified By" ของแถวใน List
+        sp_item_id        NVARCHAR(32)   NULL,       -- id ของแถวใน SharePoint List
+        synced_at         DATETIME2(3)   NOT NULL
+            CONSTRAINT DF_rrh_synced_at DEFAULT (DATEADD(HOUR,7,SYSUTCDATETIME())),
+        CONSTRAINT PK_routing_rule_history PRIMARY KEY (history_id),
+        CONSTRAINT CK_rrh_change_type CHECK (change_type IN ('INSERT','UPDATE','DEACTIVATE'))
+    );
+END
+GO
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_rrh_scope'
+               AND object_id = OBJECT_ID(N'[approval].[routing_rule_history]'))
+    CREATE INDEX IX_rrh_scope
+        ON [approval].[routing_rule_history] (source_key, routing_value, synced_at DESC);
 GO
 
 -- =============================================================================
@@ -227,6 +275,59 @@ BEGIN
             REFERENCES [approval].[source_registry] (source_key)
     );
 END
+GO
+
+-- =============================================================================
+-- 5b) scan_load_log — audit ของ merge / closure / snapshot (target_hr_position.sql +
+--     migrate_scan_load_log_collation.sql + migrate_drop_unused_log_columns.sql รวมเป็นรูปปัจจุบัน)
+--     1 แถว = 1 การทำงาน (merge/closure 1 คู่ source+company หรือ snapshot 1 ระบบ)
+--     company_code/source_key เป็น CS_AS เพื่อ join กับ ops.source_load_status ได้
+--     ไม่มี load_batch_key (ถอดแล้ว) และไม่มี FK (ประวัติต้องอยู่ต่อแม้ config ถูกลบ)
+-- =============================================================================
+IF OBJECT_ID(N'[approval].[scan_load_log]', N'U') IS NULL
+BEGIN
+    CREATE TABLE [approval].[scan_load_log] (
+        log_id          BIGINT         IDENTITY(1,1) NOT NULL,
+        run_id          NVARCHAR(64)    NOT NULL,   -- unified:<cycle> / snapshot:<cycle>
+        cycle_id        NVARCHAR(64)    NOT NULL,
+        request_id      NVARCHAR(128)   NOT NULL,   -- request ของการ์ด (merge) หรือชื่อตาราง snapshot
+        company_code    NVARCHAR(64)    COLLATE Latin1_General_100_CS_AS NULL,
+        source_key      NVARCHAR(128)   COLLATE Latin1_General_100_CS_AS NULL,
+        result          NVARCHAR(32)    NOT NULL,   -- ดู CK_scan_load_log_result
+        source_count    INT             NULL,       -- จำนวนแถวใน snapshot ที่ merge
+        active_before   INT             NULL,       -- ACTIVE ใน target ก่อนโหลด
+        inserted_count  INT             NOT NULL CONSTRAINT DF_sll_ins DEFAULT (0),
+        updated_count   INT             NOT NULL CONSTRAINT DF_sll_upd DEFAULT (0),
+        deleted_count   INT             NOT NULL CONSTRAINT DF_sll_del DEFAULT (0),
+        nochange_count  INT             NOT NULL CONSTRAINT DF_sll_noc DEFAULT (0),
+        dry_run         BIT             NOT NULL CONSTRAINT DF_sll_dry DEFAULT (0),
+        post_snapshot   BIT             NOT NULL CONSTRAINT DF_sll_post_snap DEFAULT (0), -- merge หลัง snapshot รายเดือนของรอบถูกสร้างแล้ว
+        error_message   NVARCHAR(2000)  NULL,
+        source_as_of    DATETIME2(3)    NULL,       -- MAX(_load_at) ของ snapshot ที่ merge
+        started_at      DATETIME2(3)    NOT NULL,
+        finished_at     DATETIME2(3)    NOT NULL CONSTRAINT DF_sll_fin DEFAULT (DATEADD(HOUR,7,SYSUTCDATETIME())),
+        CONSTRAINT PK_scan_load_log PRIMARY KEY (log_id)
+    );
+END
+GO
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_scan_load_log_cycle'
+               AND object_id = OBJECT_ID(N'[approval].[scan_load_log]'))
+    CREATE INDEX IX_scan_load_log_cycle
+        ON [approval].[scan_load_log] (cycle_id, finished_at)
+        INCLUDE (request_id, company_code, result,
+                 inserted_count, updated_count, deleted_count);
+GO
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_scan_load_log_run'
+               AND object_id = OBJECT_ID(N'[approval].[scan_load_log]'))
+    CREATE INDEX IX_scan_load_log_run
+        ON [approval].[scan_load_log] (run_id);
+GO
+-- snapshot guard หาผลล่าสุดต่อ (source_key, company_code)
+IF NOT EXISTS (SELECT 1 FROM sys.indexes WHERE name = N'IX_scan_load_log_src_comp'
+               AND object_id = OBJECT_ID(N'[approval].[scan_load_log]'))
+    CREATE INDEX IX_scan_load_log_src_comp
+        ON [approval].[scan_load_log] (source_key, company_code, log_id)
+        INCLUDE (result, cycle_id);
 GO
 
 -- =============================================================================
@@ -301,6 +402,30 @@ IF NOT EXISTS (SELECT 1 FROM sys.check_constraints
             CHECK (sent_to IS NULL OR sent_to IN ('OWNER,ADMIN','OWNER','ADMIN'));
 GO
 
+IF NOT EXISTS (SELECT 1 FROM sys.check_constraints
+               WHERE name = N'CK_approval_status_load_status'
+                 AND parent_object_id = OBJECT_ID(N'[approval].[approval_status]'))
+    ALTER TABLE [approval].[approval_status]
+        ADD CONSTRAINT CK_approval_status_load_status
+            CHECK (load_status IS NULL OR load_status IN
+                   ('LOADED','FAILED','SKIPPED_EMPTY_SOURCE','SUPERSEDED','SKIPPED_OLDER_CYCLE'));
+GO
+
+-- scan_load_log — ค่า result ที่ flow ปัจจุบันเขียนจริง (merge/closure + snapshot)
+--   FAILED_* เขียนเป็น 'FAILED[_]%' เพราะ '_' ใน LIKE เป็น wildcard ต้อง escape
+--   (BAD_CONFIG/DRY_RUN ถอดแล้ว: migrate_scan_load_log_result_drop_badcfg_dryrun.sql)
+IF NOT EXISTS (SELECT 1 FROM sys.check_constraints
+               WHERE name = N'CK_scan_load_log_result'
+                 AND parent_object_id = OBJECT_ID(N'[approval].[scan_load_log]'))
+    ALTER TABLE [approval].[scan_load_log]
+        ADD CONSTRAINT CK_scan_load_log_result CHECK (
+            result IN ('LOADED','SKIPPED_EMPTY_SOURCE','NO_CONFIG',
+                       'SNAPSHOT','SNAPSHOT_SKIPPED','SNAPSHOT_BLOCKED','SNAPSHOT_FAILED',
+                       'REJECTED_OLDER_CYCLE','FAILED_DQ','CLOSED')
+            OR result LIKE 'FAILED[_]%'
+        );
+GO
+
 -- approval_log
 IF NOT EXISTS (SELECT 1 FROM sys.check_constraints
                WHERE name = N'CK_approval_log_decision'
@@ -357,6 +482,15 @@ IF NOT EXISTS (SELECT 1 FROM sys.check_constraints
     ALTER TABLE [approval].[source_registry]
         ADD CONSTRAINT CK_source_registry_key_notrail
             CHECK (DATALENGTH(source_key) = DATALENGTH(RTRIM(source_key)));
+GO
+
+-- routing_rule
+IF NOT EXISTS (SELECT 1 FROM sys.check_constraints
+               WHERE name = N'CK_routing_rule_source_system'
+                 AND parent_object_id = OBJECT_ID(N'[approval].[routing_rule]'))
+    ALTER TABLE [approval].[routing_rule]
+        ADD CONSTRAINT CK_routing_rule_source_system
+            CHECK (source_system IS NULL OR source_system IN ('NON_SAP','SAP'));
 GO
 
 -- routing_rule / target_field_map — กัน trailing space บน key
