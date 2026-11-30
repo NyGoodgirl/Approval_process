@@ -24,11 +24,11 @@ macOS ต้อง `export DYLD_LIBRARY_PATH=/opt/homebrew/opt/openssl@3/lib` �
 ## stack จำลอง callback (ไม่ใช้ DB)
 
 ```
-terminal 1:  .venv/bin/python sandbox/mock_callback_server.py --port 18099      # --no-auth ข้ามตรวจ Bearer
-terminal 2:  .venv/bin/python sandbox/simulate_scg_approve.py --callback-url http://localhost:18099/approval/callback --decision APPROVE
-             .venv/bin/python sandbox/simulate_scg_approve.py --callback-url ... --decision REJECT --comment "ข้อมูลไม่ครบ"
-             .venv/bin/python sandbox/simulate_scg_approve.py --callback-url ... --duplicate        # ยิง event เดิมซ้ำ
-             .venv/bin/python sandbox/probe_callback.py --url http://localhost:18099/approval/callback [--no-token]
+terminal 1:  .venv/bin/python legacy_callback/mock_callback_server.py --port 18099      # --no-auth ข้ามตรวจ Bearer
+terminal 2:  .venv/bin/python legacy_callback/simulate_scg_approve.py --callback-url http://localhost:18099/approval/callback --decision APPROVE
+             .venv/bin/python legacy_callback/simulate_scg_approve.py --callback-url ... --decision REJECT --comment "ข้อมูลไม่ครบ"
+             .venv/bin/python legacy_callback/simulate_scg_approve.py --callback-url ... --duplicate        # ยิง event เดิมซ้ำ
+             .venv/bin/python legacy_callback/probe_callback.py --url http://localhost:18099/approval/callback [--no-token]
 ดู log:      curl -s http://localhost:18099/log
 ```
 default พอร์ตของ mock และ `--callback-url` คือ `8080` (`/approval/callback`); `GET /health` -> `{"status":"ok"}`
@@ -41,7 +41,7 @@ default พอร์ตของ mock และ `--callback-url` คือ `8080
 | `decision` ไม่ถูกต้อง (เช่น `MAYBE`) | HTTP 400 `INVALID_PAYLOAD` |
 
 mock ใช้ logic จริงเฉพาะ `card_builder.build_payload` และ `audit_store.ApprovalDecision.validate` ส่วนการเขียนสถานะเป็น in-memory ต่างจาก `src/callback_app.py` ที่ตรวจสิทธิ์จาก `routing_rule`, claim ใน `approval_log` และ stamp `approval_status` ใน DB
-ทดสอบ callback จริง: `tests/test_callback_endpoint.py` (in-process) หรือเปิด `python -m uvicorn callback_app:app --app-dir src --host 127.0.0.1 --port <พอร์ตว่าง>` แล้วยิงด้วย `scripts/_post_decision.py` / `scripts/_post_callback.py` (ดู `sandbox/TEST_LADDER.md` ชั้น 6 และ `docs/callback_tunnel_setup.md`)
+ทดสอบ callback จริง: `tests/test_callback_endpoint.py` (in-process) หรือเปิด `python -m uvicorn callback_app:app --app-dir src --host 127.0.0.1 --port <พอร์ตว่าง>` แล้วยิงด้วย `scripts/_post_decision.py` / `legacy_callback/_post_callback.py` (ดู `sandbox/TEST_LADDER.md` ชั้น 6 และ `legacy_callback/callback_tunnel_setup.md`)
 
 payload ที่ flow ต้องยิงกลับ (ตรงกับ `callback_app.CallbackPayload`; บังคับ 6 ฟิลด์แรก):
 ```json

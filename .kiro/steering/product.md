@@ -28,16 +28,16 @@
 ## วงจรรายเดือน (cycle `YYYY-MM` = เดือนที่ส่งการ์ด)
 | เมื่อไร | เกิดอะไรขึ้น |
 |---|---|
-| ทุกวัน | sync config จาก SharePoint, expire/resend การ์ดหมดอายุ, retention purge |
+| ทุกวัน | sync config จาก SharePoint, expire/resend การ์ดหมดอายุ |
 | วันที่ 25 | ส่งการ์ดใบแรกให้ทุกบริษัทที่ active (`PENDING`) |
-| ก่อนสิ้นเดือน | owner/admin กด APPROVE หรือ REJECT ผ่าน callback |
+| ก่อนสิ้นเดือน | owner/admin กด APPROVE หรือ REJECT (PA บันทึกลง SharePoint List แล้ว Python อ่านทุก 30 นาที) |
 | วันที่ 1 | merge จาก snapshot เข้า target (SCD2) → ปิดบริษัท → snapshot รายเดือน |
 
 สถานะการ์ด: `PENDING` → `APPROVED` / `REJECTED` / `EXPIRED` (หมดอายุ 24 ชม. แล้วส่งใหม่เป็น `card_version+1`)
 การ์ดที่ถูก REJECT ไม่ส่งใหม่อัตโนมัติ ต้องให้ทีม data แก้ `hr` แล้วผู้ดูแลสั่ง `resubmit_card`
 
 ## สถานะโปรเจกต์
-POC ยังไม่ขึ้น production สิ่งที่ค้างก่อน go-live: เปลี่ยนความลับที่ใช้ทดสอบ, deploy callback แบบถาวรพร้อม TLS,
+POC ยังไม่ขึ้น production สิ่งที่ค้างก่อน go-live: เปลี่ยนความลับที่ใช้ทดสอบ, จำกัดสิทธิ์ List `ApprovalLog`,
 ตั้งสิทธิ์/masking ของตารางปลายทาง, ทดสอบ Task Scheduler และการกดการ์ดจริงใน Teams
 
 ## เอกสารหลัก

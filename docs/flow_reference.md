@@ -21,11 +21,11 @@
 |---|---|---|---|---|
 | 0 | sync ผู้อนุมัติจาก SharePoint List | รายวัน 05:30 (`ApprovalSyncConfigDaily`) | `sync_routing_from_sharepoint.py` | auto |
 | 1 | ส่งการ์ดใบแรกของรอบ | วันที่ 25 06:30 (`ApprovalSendMonthly`) | `send_monthly.py` → `send_card.py` | auto + manual |
-| 2 | รับผลอนุมัติ (callback) | คนกดการ์ด → Power Automate POST | `callback_app.py` | auto (event) |
+| 2 | รับผลอนุมัติ | คนกดการ์ด → PA เพิ่มแถวใน List `ApprovalLog` | `callback_app.py` (ทุก 30 นาที) | auto (task) |
 | 3 | expire + resend | รายวัน 06:00 (`ApprovalExpireResendDaily`) | `expire_and_resend.py` | auto |
 | 4 | escalate ให้ admin | **ลบแล้ว** (เลิกใช้) | - | - |
 | 5 | merge วันที่ 1 + ปิดบริษัท + snapshot รายเดือน | วันที่ 1 03:00 (`ApprovalUnifiedMonthly`) | `scan_unified.py` | auto |
-| 6 | retention (ลบ log/snapshot เก่า) | **ปิดไว้ ยังไม่ทดสอบ** (`ApprovalRetentionDaily` ไม่ลงทะเบียนโดยค่าเริ่มต้น) | `retention_purge.py` | ปิด |
+| 6 | retention (ลบ snapshot รายเดือนที่ครบ 1 ปี) | **ปิดไว้** (`ApprovalSnapshotRetentionMonthly` ไม่ลงทะเบียนโดยค่าเริ่มต้น) | `retention_snapshot_tables.py` | ปิด |
 | 7 | manual resend (การ์ด PENDING) | คนสั่ง | `run/_manual_resend.py` | manual |
 | 8 | resubmit (REJECTED/EXPIRED/LAPSED) | ผู้ดูแลสั่งเอง (ไม่ auto) | `resubmit_card.py` → `send_card.py` | manual |
 
@@ -92,40 +92,35 @@ Task ที่เลิกใช้: `ApprovalEscalateAdminDaily` (Flow 4 ลบ
 
 ---
 
-## Flow 2 — รับผลอนุมัติ (callback_app)
+## Flow 2 — รับผลอนุมัติ
 
-`POST /approval/callback` (FastAPI) · `GET /health` → `{"status":"ok"}`. payload: `decision`, `event_id`, `cycle_id`, `request_id`,
-`card_version`, `responder_email` (บังคับ); `responder_object_id`, `source_key`, `routing_value`, `context_json` (ไม่บังคับ; `context_json` รับแต่ไม่เก็บ)
+`src/callback_app.py` อ่าน List `ApprovalLog` (ตั้งค่า/ลำดับ/อีเมลที่ `docs/sharepoint_results_setup.md`) ทุก 30 นาทีและก่อน `expire_and_resend` แล้วเรียก `process_decision` ต่อ item ที่กด (`responded_at` เก่าสุดก่อน) ไม่มี HTTP endpoint/token แล้ว (ขั้น 1-2 ด้านล่างเป็นของแบบเดิม) ขั้น 5 เทียบ `responder_email` กับ UPN ของ owner/admin อย่างเดียว (รองรับต่าง tenant ไม่ใช้ object id) `responded_at` มาจาก PA (คอลัมน์ `responded_at`) ผลสำเร็จ → `process_status=recorded` + อีเมล `[Recorded]` + ลบ item; ผลไม่สำเร็จ → อีเมล `[Not Recorded]` พร้อมเหตุผล + ลบ item; DB ล้ม → `failed` ลองใหม่
 
-ลำดับขั้น (หยุดที่ขั้นแรกที่ไม่ผ่าน):
-
+ลำดับขั้นต่อ item (หยุดที่ขั้นแรกที่ไม่ผ่าน; แผนภาพเต็มที่ `docs/log_flow.md`):
 | # | ขั้น | ไม่ผ่าน → |
 |---|---|---|
-| 1 | auth `Authorization: Bearer <CALLBACK_TOKEN>` (เทียบแบบ constant-time) | token ว่าง + ไม่ตั้ง `CALLBACK_ALLOW_NO_AUTH=1` → HTTP **503** `callback auth not configured` (fail-closed); token ผิด/ไม่มี → HTTP **401** |
-| 2 | validate payload: `event_id`/`request_id`/`cycle_id` ตรง `^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`; `decision` (ตัวพิมพ์เล็กได้ ถูก upper) ต้อง `APPROVE`/`REJECT`; `responder_email` ≤ 256 ตัวและหน้าตาเป็นอีเมล; `source_key` ≤ 128, `routing_value` ≤ 256, `responder_object_id` ≤ 64 ไม่มี control char; `card_version` ≥ 1 | HTTP **400** `invalid payload: <ExceptionClass>` (field ขาด/ชนิดผิด → HTTP **422** จาก FastAPI ซึ่งเกิด **ก่อนขั้น 1** เพราะ FastAPI ตรวจโครงสร้าง body ก่อนเข้า handler ดังนั้น body ผิดโครงสร้างได้ 422 แม้ไม่มี token) |
-| 3 | อ่านแถว `approval_status` ของ (`cycle_id`, `request_id`) — scope (`source_key`/`routing_value`) **มาจากแถวนี้ ไม่เชื่อ payload** | ไม่พบ → `UNAUTHORIZED_RESPONDER` reason `UNKNOWN_REQUEST` |
-| 4 | `routing_rule` ที่ **active** ของ scope นั้น | ไม่พบ → `UNAUTHORIZED_RESPONDER` reason `NO_ROUTING_CONFIG` |
-| 5 | ผู้กดเป็น owner หรือ admin: ถ้า config มี object id ต้องส่ง `responder_object_id` ตรง (UPN ตรงอย่างเดียวไม่ผ่าน); ถ้า config ไม่มี object id เทียบ UPN ได้เฉพาะเมื่อ `CALLBACK_ALLOW_UPN_FALLBACK=1` (log warning ทุกครั้ง) | ไม่ตรง → `UNAUTHORIZED_RESPONDER` reason `NOT_OWNER_OR_ADMIN` |
-| 6 | `approval_log.claim(event_id)` (PK `event_id`) | ดูตารางด้านล่าง |
-| 7 | `mark_decision` — UPDATE แบบ atomic เฉพาะ `status=PENDING` + `card_version` ตรง + `expires_at > responded_at` | `REJECTED_STAMP` (ยกเว้น `NOT_PENDING` ที่แถวเก็บคำตัดสินเดียวกันของคนเดียวกันอยู่แล้ว → `COMPLETED` `note=already recorded`) |
-| 8 | `complete()` | exception → mark FAILED + HTTP 500 |
-
-`responded_at` = **เวลาของ server ตอนรับ** (ไม่ใช้เวลาจาก payload). ผู้กด `OWNER` → `responder_role=OWNER`;
+| 1 | validate item: `event_id`/`request_id`/`cycle_id` ตรง `^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`; `action` เป็น approve/reject; `responder_email` เป็นอีเมล ≤ 256 ตัว; `card_version` ≥ 1; มี `responded_at` | `[Not Recorded]` (ข้อมูลไม่ถูกต้อง) + แจ้งผู้ดูแล + ลบ item |
+| 2 | อ่านแถว `approval_status` ของ (`cycle_id`, `request_id`) — scope (`source_key`/`routing_value`) **มาจากแถวนี้ ไม่เชื่อค่าจาก List** | ไม่พบ → `[Not Recorded]` `UNKNOWN_REQUEST` |
+| 3 | `routing_rule` ที่ **active** ของ scope นั้น | ไม่พบ → `[Not Recorded]` `NO_ROUTING_CONFIG` |
+| 4 | ผู้กดเป็น owner หรือ admin: เทียบ `responder_email` กับ `approver_upn` / `admin_upn` ไม่สนตัวพิมพ์ (ไม่ใช้ object id จึงรองรับต่าง tenant) | ไม่ตรง → `[Not Recorded]` `NOT_OWNER_OR_ADMIN` |
+| 5 | `approval_log.claim(event_id)` (PK `event_id`) | ดูตารางด้านล่าง |
+| 6 | `mark_decision` — UPDATE แบบ atomic เฉพาะ `status=PENDING` + `card_version` ตรง + `expires_at > responded_at` | `[Not Recorded]` (ยกเว้น `NOT_PENDING` ที่แถวเก็บคำตัดสินเดียวกันของคนเดียวกันอยู่แล้ว → ถือว่าบันทึกแล้ว) |
+| 7 | `complete()` แล้ว `process_status=recorded` → ลบ item `pending` ของผู้รับอีกคน → `[Recorded]` → ลบ item | exception → `FAILED` + item เป็น `failed` รอบหน้าลองใหม่ |
+`responded_at` = **เวลาที่ PA เขียนตอนกด** (คอลัมน์ `responded_at`) ผู้กด `OWNER` → `responder_role=OWNER`;
 ผู้กด `ADMIN` → `responder_role=ADMIN` และ `acted_on_behalf_of` = UPN ของ owner
-
 **claim (idempotency)**
 
 | สภาพ `approval_log` ของ `event_id` | ผล |
 |---|---|
 | ไม่มีแถว | INSERT `PROCESSING` → ไปต่อ |
-| มีแถว แต่ `request_id`/`decision`/`responded_by` ต่างจากเดิม | HTTP 400 `event conflict` |
+| มีแถว แต่ `request_id`/`decision`/`responded_by` ต่างจากเดิม | ข้อมูลผิด (`event_id` ชนกัน) → `[Not Recorded]` + แจ้งผู้ดูแล |
 | `COMPLETED` หรือ `IGNORED` | `DUPLICATE_IGNORED` |
 | `PROCESSING` อายุ < 300 วินาที | `DUPLICATE_IGNORED` |
 | `PROCESSING` อายุ ≥ 300 วินาที (process เดิมตายกลางทาง) | retry เข้ารับช่วง (`retry_count`+1) → ไปต่อ |
 | `FAILED` | retry ได้ (`retry_count`+1) → ไปต่อ |
 | INSERT ชน PK (สองคำขอพร้อมกัน) | ตัวที่แพ้ได้ `DUPLICATE_IGNORED` |
 
-**ผลลัพธ์ของ endpoint**
+**ผลลัพธ์ของ `process_decision`** (ผลต่อ item ใน List ดู `docs/sharepoint_results_setup.md`)
 
 | `status` ใน response | เกิดเมื่อ | `approval_status` | `approval_log` |
 |---|---|---|---|
@@ -141,7 +136,7 @@ Task ที่เลิกใช้: `ApprovalEscalateAdminDaily` (Flow 4 ลบ
 
 คนที่กดทีหลังเมื่ออีกคนตัดสินแล้ว → `REJECTED_STAMP`/`NOT_PENDING` (log `IGNORED`); คนเดิมที่ PA ส่งซ้ำหลังคำตัดสินถูกบันทึกแล้ว → `COMPLETED` (`already recorded`). การ์ดรุ่นเก่าหลัง resend/resubmit → `REJECTED_STAMP`/`STALE_CARD`
 
-**รัน:** `run/callback.ps1` (Windows) หรือ `uvicorn callback_app:app --app-dir src --host 0.0.0.0 --port 8080`; ต้อง expose ให้ Power Automate เรียกได้ (ดู `docs/callback_tunnel_setup.md`)
+**รัน:** `py src/callback_app.py [--dry-run]` หรือ task `ApprovalPollResults` (ทุก 30 นาที)
 
 ---
 
@@ -210,21 +205,13 @@ Task ที่เลิกใช้: `ApprovalEscalateAdminDaily` (Flow 4 ลบ
 
 ---
 
-## Flow 6 — retention (retention_purge)
-
-**trigger:** ปิดไว้ ยังไม่ผ่านการทดสอบ (ถ้าเปิดด้วย `register_tasks.ps1 -EnableRetention` จะรายวัน 04:00) · `py src/retention_purge.py [--days N] [--batch-size N] [--max-batches N] [--dry-run]`
-
-1. cutoff = ตอนนี้ (ICT) − `RETENTION_DAYS` (default 365; **ต่ำกว่า 30 → ปฏิเสธ**) คำนวณฝั่ง SQL, เทียบแบบ `<`
-2. ลบเป็นก้อน (`DELETE TOP (batch)` default 5000, แต่ละก้อน commit): `scan_load_log` (`finished_at`), `approval_log` (`received_at`)
-3. snapshot ตอนส่งการ์ด: เลือก `approval_snapshot_header` ที่ `captured_at < cutoff` **และ** คำขอจบ lifecycle
-   (`approval_status.status` เป็น `REJECTED`/`EXPIRED` หรือ `APPROVED` + `load_status='LOADED'`) แล้วลบแถวใน `approval_snapshot` (7 คอลัมน์) และ
-   `approval_snapshot_<non_sap|sap>` ก่อน ค่อยลบ header (FK). การ์ด `PENDING` และ `APPROVED` ที่ยังไม่ `LOADED` (รวม `SKIPPED_OLDER_CYCLE`, `SUPERSEDED`) ไม่ถูกลบ
-4. **ไม่แตะ** `approval_status`, `dbo.non_sap_target`/`sap_target`, `dbo.NON_SAP_<yyyyMM>`/`SAP_<yyyyMM>`, config
-
-`--dry-run` นับอย่างเดียว. รายละเอียด `docs/design_retention.md`. wrapper `run/retention.ps1` (มี `-DryRun`)
-
+## Flow 6 — retention (retention_snapshot_tables)
+**trigger:** ปิดไว้ (เปิดด้วย `register_tasks.ps1 -EnableSnapshotRetention` จะรันวันที่ 1 04:30) · `py src/retention_snapshot_tables.py [--months N] [--dry-run]`
+1. list ตารางใน schema `SNAPSHOT_SCHEMA` (default `dbo`) ที่ชื่อตรง `(NON_SAP|SAP)_<yyyy><01-12>` เท่านั้น
+2. อายุ = เดือนปัจจุบัน (ICT) − เดือนในชื่อตาราง; อายุ ≥ `--months` (default 12, ขั้นต่ำ 12) → `DROP TABLE`
+3. **ไม่แตะ** ตารางอื่นทั้งหมด (`__tmp`, `non_sap_target`/`sap_target`, `approval.*`, config)
+`--dry-run` แสดงรายการอย่างเดียว. รายละเอียด `docs/design_retention.md`. wrapper `scheduler/run_monthly_snapshot_retention.ps1`
 ---
-
 ## Flow 7 — manual resend (การ์ด PENDING)
 
 **trigger:** คนสั่ง `py run/_manual_resend.py --cycle 2026-11 --request SAP_0740:0740 [--expiry-hours 24] [--dry-run | --no-send]` (ไม่มี wrapper .ps1)

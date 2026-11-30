@@ -15,10 +15,10 @@
 ให้ schema ตรงกับที่ callback_app.CallbackPayload คาดหวังเป๊ะ.
 
 รัน (ต้องเปิด mock_callback_server ไว้ก่อน):
-  python3 sandbox/simulate_scg_approve.py --decision APPROVE
-  python3 sandbox/simulate_scg_approve.py --decision REJECT --comment "ข้อมูลไม่ครบ"
-  python3 sandbox/simulate_scg_approve.py --decision APPROVE --duplicate   # ยิงซ้ำ event เดิม
-  python3 sandbox/simulate_scg_approve.py --callback-url http://localhost:9000/approval/callback
+  python3 legacy_callback/simulate_scg_approve.py --decision APPROVE
+  python3 legacy_callback/simulate_scg_approve.py --decision REJECT --comment "ข้อมูลไม่ครบ"
+  python3 legacy_callback/simulate_scg_approve.py --decision APPROVE --duplicate   # ยิงซ้ำ event เดิม
+  python3 legacy_callback/simulate_scg_approve.py --callback-url http://localhost:9000/approval/callback
 """
 
 from __future__ import annotations

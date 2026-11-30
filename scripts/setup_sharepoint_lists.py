@@ -1,9 +1,13 @@
-"""Create the one SharePoint list used for approver config (idempotent).
+"""Create the SharePoint lists used by the approval system (idempotent).
 
   Approver Config : Company, CompanyName, ShortName, System, DataOwnerEmail,
                     AdminEmail, Active, SyncStatus, SyncMessage
 
-One row per company; everything a user edits lives in this single list.
+One row per company; everything a user edits lives in this list.
+  ApprovalLog     : event_id, request_id, cycle_id, card_version, action, responded_at,
+                    responder_email, process_status
+Power Automate adds one item per card recipient (action=pending) and updates it on click;
+src/callback_app.py reads the items, records the result and deletes them. Give Power Automate's connection add-only access to this list.
 Existing lists are kept; only the list, missing columns and missing rows are added.
 Rows are seeded from the current approval.routing_rule joined to data/Companycode-name.xlsx
 (for company name, short name and SAP/NON_SAP). Nothing is overwritten.
@@ -71,6 +75,24 @@ def config_columns() -> List[dict]:
     ]
 
 
+def results_columns() -> List[dict]:
+    return [
+        _text("event_id", "event_id", description="event_id จาก payload การ์ดของผู้รับคนนั้น (PA เขียน)"),
+        _text("request_id", "request_id", description="request_id จาก payload การ์ด (PA เขียน)"),
+        _text("cycle_id", "cycle_id", description="cycle_id จาก payload การ์ด (PA เขียน)"),
+        {"name": "card_version", "displayName": "card_version", "number": {"decimalPlaces": "none"}},
+        _choice("action", "action", ["pending", "approve", "reject", "no_response", "error"],
+                description="PA เขียน: pending ตอนส่งการ์ด → approve/reject ตอนกด หรือ no_response/error",
+                defaultValue={"value": "pending"}),
+        {"name": "responded_at", "displayName": "responded_at",
+         "dateTime": {"displayAs": "default", "format": "dateTime"},
+         "description": "PA เขียนตอนผู้รับกด (เวลาปัจจุบัน) ใช้เรียงลำดับ ใครกดก่อนชนะ"},
+        _text("responder_email", "responder_email", description="อีเมลคนที่กด (PA เขียน)"),
+        _choice("process_status", "process_status", ["new", "recorded", "failed"],
+                description="ระบบเขียน ห้ามแก้ (PA ปล่อยว่าง): recorded = บันทึก DB แล้ว รอส่งอีเมล/ลบ, "
+                            "failed = บันทึก DB ไม่สำเร็จ ลองใหม่",
+                defaultValue={"value": "new"}),
+    ]
 class Provisioner(Graph):
     def post(self, url: str, body: dict) -> dict:
         r = self._requests.post(url, headers=self._h, json=body, timeout=60)
@@ -120,7 +142,7 @@ def ensure_list(p: Provisioner, name: str, columns: List[dict], dry: bool) -> Op
 
 
 def relax_title(p: Provisioner, list_id: str) -> None:
-    """Approver Config does not use Title, so make it optional (best effort)."""
+    """These lists do not use Title, so make it optional (best effort)."""
     try:
         p.patch(f"{_GRAPH}/sites/{p.site_id}/lists/{list_id}/columns/Title", {"required": False})
     except Exception as exc:  # noqa: BLE001
@@ -240,6 +262,10 @@ def main() -> int:
             sync_column_settings(p, config_id, config_columns(), args.dry_run)
             retire_person_columns(p, config_id, config_name, args.dry_run)
             seed_config(p, config_id, config_name, args.dry_run)
+        results_name = os.environ.get("SP_RESULT_LIST", "ApprovalLog").strip()
+        results_id = ensure_list(p, results_name, results_columns(), args.dry_run)
+        if results_id and not args.dry_run:
+            relax_title(p, results_id)
     except Exception as exc:  # noqa: BLE001
         print(f"[FATAL] {type(exc).__name__}: {exc}", file=sys.stderr)
         return 2

@@ -72,56 +72,41 @@ flowchart TB
 
 ---
 
-## ลอจิก callback (`POST /approval/callback`)
-
-ถ้าขั้นไหนไม่ผ่านจะไม่ไปขั้นถัดไป
-
+## ลอจิกรับผลอนุมัติ (`src/callback_app.py` อ่าน SharePoint List `ApprovalLog`)
+ถ้าขั้นไหนไม่ผ่านจะไม่ไปขั้นถัดไป ทำทีละ item (เรียงตาม `responded_at` ก่อนสุดก่อน)
 ```mermaid
 sequenceDiagram
-    participant PA as Power Automate
+    participant SP as SharePoint ApprovalLog
     participant CB as callback_app
     participant ST as approval_status
     participant AL as approval_log
-
-    PA->>CB: POST (decision, event_id, cycle_id, request_id, card_version, responder_email, responder_object_id)
-    CB->>CB: 1 Bearer token (ผิด 401 / ไม่ได้ตั้ง token 503)
-    CB->>CB: 2 validate payload (ผิด 400)
-    CB->>ST: 3 get(cycle_id, request_id)
-    Note over CB: ไม่พบ -> UNAUTHORIZED_RESPONDER / UNKNOWN_REQUEST
-    CB->>CB: 4 routing_rule ของ (source_key, routing_value) จากแถว status
-    Note over CB: ไม่พบ -> UNAUTHORIZED_RESPONDER / NO_ROUTING_CONFIG
-    CB->>CB: 5 resolve role: owner หรือ admin
-    Note over CB: ไม่ใช่ทั้งคู่ -> UNAUTHORIZED_RESPONDER / NOT_OWNER_OR_ADMIN
-    CB->>AL: 6 claim(event_id)
-    Note over AL: ซ้ำ -> DUPLICATE_IGNORED (collision -> 400)
-    CB->>ST: 7 mark_decision
-    Note over ST: ไม่ผ่าน -> ignore() IGNORED + REJECTED_STAMP<br/>(STALE_CARD / NOT_PENDING / EXPIRED)
-    Note over ST: NOT_PENDING แต่แถวเก็บคำตัดสินเดิมของคนเดิมบน cv เดิม<br/>-> complete() + COMPLETED (note: already recorded)
+    participant MAIL as อีเมล (Graph)
+    CB->>SP: อ่าน item action=approve/reject, process_status new/failed/recorded
+    CB->>CB: 1 validate item (responded_at, card_version, id, อีเมล) ผิด -> [Not Recorded] INVALID
+    CB->>ST: 2 get(cycle_id, request_id)
+    Note over CB: ไม่พบ -> UNKNOWN_REQUEST
+    CB->>CB: 3 routing_rule ของ (source_key, routing_value) จากแถว status
+    Note over CB: ไม่พบ -> NO_ROUTING_CONFIG
+    CB->>CB: 4 responder_email ตรง owner หรือ admin (เทียบอีเมล ไม่สนตัวพิมพ์)
+    Note over CB: ไม่ตรง -> NOT_OWNER_OR_ADMIN
+    CB->>AL: 5 claim(event_id)
+    Note over AL: ซ้ำ -> ดูผลจาก audit (COMPLETED = recorded, IGNORED = not recorded)
+    CB->>ST: 6 mark_decision
+    Note over ST: ไม่ผ่าน -> ignore() IGNORED (STALE_CARD / NOT_PENDING / EXPIRED)
     ST-->>CB: APPLIED
-    CB->>AL: 8 complete() -> COMPLETED
-    CB-->>PA: COMPLETED
+    CB->>AL: 7 complete() -> COMPLETED
+    CB->>SP: process_status=recorded, ลบ item pending ของผู้รับอีกคน
+    CB->>MAIL: [Recorded] ถึง responder_email
+    CB->>SP: ลบ item ของผู้กด
 ```
-
 ประเด็นลอจิก
-- **Auth:** `CALLBACK_TOKEN` ว่าง = ปฏิเสธทุก request (503) เว้นแต่ตั้ง `CALLBACK_ALLOW_NO_AUTH=1` (dev)
-- **Validate:** `event_id`, `request_id`, `cycle_id` ตาม pattern `^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`, `decision` = `APPROVE`/`REJECT` (ตัวพิมพ์ใหญ่หลัง `upper()`), `responder_email` ต้องหน้าตาเป็นอีเมล (<= 256 ตัว), `card_version >= 1`, `source_key`/`routing_value`/`responder_object_id` ยาวไม่เกิน 128/256/64 ตัวและไม่มี control character
-- **เวลา:** `responded_at` ที่บันทึกคือเวลาที่ endpoint รับ (ICT) ไม่ใช่ค่าจาก payload
-- **สิทธิ์:** อ่าน scope (`source_key`, `routing_value`) จากแถว `approval_status` ที่ระบบเก็บเอง ไม่เชื่อ payload เทียบผู้กดกับ owner (`approver_*`) หรือ admin (`admin_*`) ใน `routing_rule` ด้วย **Entra object id** ถ้า config มี object id จะผ่านเฉพาะ object id ตรง (UPN ตรงอย่างเดียวไม่พอ) ใช้ UPN เทียบได้เฉพาะเมื่อ config ไม่มี object id และตั้ง `CALLBACK_ALLOW_UPN_FALLBACK=1` owner และ admin กดได้เสมอตั้งแต่ใบแรก (ไม่ผูกกับ escalate) `responder_role` = `OWNER` หรือ `ADMIN` และ ADMIN ถือว่ากดแทน owner (`acted_on_behalf_of` = UPN ของ owner)
-- **UNAUTHORIZED_RESPONDER ไม่เขียน `approval_log`** (เหตุผล `UNKNOWN_REQUEST` / `NO_ROUTING_CONFIG` / `NOT_OWNER_OR_ADMIN` มีเฉพาะใน response และ warning log ของ server ไม่มี email ของผู้กด)
-- **Idempotency อยู่ที่ `approval_log`:** `claim(event_id)` ผล
-  - ไม่เคยมี → INSERT `PROCESSING` → ไปต่อ
-  - มีแล้วและ `COMPLETED` / `IGNORED` → `DUPLICATE_IGNORED`
-  - มีแล้วและ `PROCESSING` อายุน้อยกว่า 300 วินาที → `DUPLICATE_IGNORED` (ยังมี request อื่นทำอยู่)
-  - มีแล้วและ `FAILED` หรือ `PROCESSING` ที่ค้างตั้งแต่ 300 วินาที → retry รับช่วง (UPDATE เป็น `PROCESSING`, `retry_count + 1`, ล้าง `error_type`, reset `received_at`)
-  - `event_id` เดิมแต่ request/decision/responder ต่าง → error 400 (`event conflict`)
-- **การ์ดถูกส่งให้ owner และ admin พร้อมกัน แต่ละคนมี `event_id` ของตัวเอง** ใครกดก่อนชนะ คนที่กดทีหลังได้ `REJECTED_STAMP` (`NOT_PENDING`) และ `approval_log` เป็น `IGNORED`
-- **stamp เป็น conditional UPDATE:** `WHERE status = 'PENDING' AND card_version = ? AND (expires_at IS NULL OR expires_at > responded_at)` ลำดับตรวจก่อน UPDATE: `STALE_CARD` (version ไม่ตรง) → `NOT_PENDING` → `EXPIRED`
-- **retry ของคำตอบที่บันทึกแล้ว:** ถ้า `mark_decision` ได้ `NOT_PENDING` แต่แถวการ์ดเก็บคำตัดสินนี้ไว้แล้วพอดี (`APPROVED` สำหรับ APPROVE / `REJECTED` สำหรับ REJECT, `card_version` เดียวกัน, `responded_by` เดียวกันไม่สนตัวพิมพ์, `responder_role` เดียวกัน) callback ปิด audit ด้วย `complete()` และตอบ `COMPLETED` พร้อม `"note": "already recorded"` (กรณีรอบก่อน stamp ผ่านแต่ `complete()` ล้ม HTTP 500 แล้ว PA retry) คนอื่น/คำตัดสินอื่น/card_version อื่นยังเป็น `REJECTED_STAMP` + `IGNORED`
-- **`REJECTED_STAMP` ไม่ใช่ COMPLETED:** `audit_store.ignore()` ตั้ง `processing_status = 'IGNORED'` และใส่เหตุผลใน `error_type` (ดู `sql/migrate_approval_log_ignored.sql`) log จึงไม่ดูเหมือนว่าคำตัดสินนั้นถูกใช้
-- stamp พัง (exception) หลัง claim → `fail()` = `FAILED` + ชื่อ exception class ใน `error_type` และตอบ 500 (PA retry ด้วย `event_id` เดิมจะรับช่วงได้)
-- ผลลัพธ์ HTTP 200 ทั้งหมดอยู่ใน `status`: `COMPLETED`, `DUPLICATE_IGNORED`, `UNAUTHORIZED_RESPONDER`, `REJECTED_STAMP`
-
----
+- **ไม่มี HTTP/token:** ความเชื่อถือมาจากสิทธิ์เขียน List (เฉพาะ connection ของ Power Automate) และ Python อ่านด้วย Graph app-only
+- **เวลา:** ใช้ `responded_at` ที่ PA เขียนตอนกด (UTC แปลงเป็น ICT) ทั้งเรียงลำดับและเช็กหมดอายุ จึงนับคำตอบที่กดก่อนหมดอายุแม้ Python อ่านทีหลัง
+- **สิทธิ์:** เทียบ `responder_email` กับ owner (`approver_upn`) หรือ admin (`admin_upn`) ใน `routing_rule` ไม่ใช้ Entra object id จึงรองรับผู้อนุมัติต่าง tenant
+- **ไม่บันทึก:** `UNKNOWN_REQUEST` / `NO_ROUTING_CONFIG` / `NOT_OWNER_OR_ADMIN` / ข้อมูลผิด ไม่เขียน `approval_log` (เหตุผลอยู่ในอีเมล `[Not Recorded]` และ log ของ task ไม่มีข้อมูลส่วนบุคคล) ส่วน `STALE_CARD` / `NOT_PENDING` / `EXPIRED` เขียน `IGNORED` พร้อมเหตุผลที่ `error_type`
+- DB ล้ม: `process_status=failed` ไม่ลบ item รอบถัดไปลองใหม่; อีเมลล้ม: item ค้างเป็น `recorded` รอบถัดไปส่งอีเมลและลบ (ไม่บันทึกซ้ำ)
+- event เดิมที่เป็น `FAILED` -> retry ได้ (เพิ่ม `retry_count`); `PROCESSING` ซ้ำ -> ข้าม ยกเว้นค้างเกิน 300 วินาที; `COMPLETED` / `IGNORED` -> ถือว่าเคยประมวลผลแล้ว
+- `action=error` แจ้งผู้ดูแลแล้วลบ; `no_response` ลบ; `pending` ไม่แตะ; ปิดรอบ (`--close-cycle`) ลบ item ที่ค้างของรอบนั้นทั้งหมด
 
 ## ตารางเทียบ
 

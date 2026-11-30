@@ -5,7 +5,7 @@
 
 - state ทั้งหมดอยู่ใน **Azure SQL** รันด้วย **Python + pyodbc** ไม่ผูก Databricks
 - ใครอนุมัติบริษัทไหน ตั้งใน **SharePoint List `Approver Config`** (1 แถว = 1 บริษัท) ไม่ต้องแก้โค้ด
-- การ์ดส่งผ่าน **Power Automate**; ผลที่กดกลับมาที่ **FastAPI callback**
+- การ์ดส่งผ่าน **Power Automate**; PA บันทึกผลที่กดลง **SharePoint List `ApprovalLog`** แล้ว Python (`callback_app.py`) อ่านไปบันทึกลง DB ทุก 30 นาที (ไม่ต้องมี tunnel, รองรับผู้อนุมัติต่าง tenant)
 - งานอัตโนมัติรันด้วย **Windows Task Scheduler** (`scheduler/`)
 
 > อ่าน **[docs/system_overview.md](docs/system_overview.md)** ก่อน เป็นเอกสารหลักของลอจิกปัจจุบัน
@@ -25,7 +25,7 @@ hr.v_sap_<รหัส> / hr.v_non_sap_<ชื่อ>   (1 view = 1 source)
         │                   export Excel ─► SharePoint (ปุ่ม View records)
         └─► การ์ดถึง owner + admin ผ่าน Power Automate        approval_status = PENDING
                     │
-              ผู้อนุมัติกด ─► callback_app ─► approval_status = APPROVED / REJECTED   (approval_log = audit)
+              ผู้อนุมัติกด ─► PA ─► List ApprovalLog ─► callback_app ─► approval_status = APPROVED / REJECTED   (approval_log = audit)
               ทุกวัน: expire_and_resend (หมดอายุ 24 ชม. → ส่งใบใหม่ถึง owner + admin)
               ถูก REJECT: ผู้ดูแลสั่ง resubmit_card หลังแก้ข้อมูลใน hr
                     │
@@ -41,7 +41,7 @@ hr.v_sap_<รหัส> / hr.v_non_sap_<ชื่อ>   (1 view = 1 source)
 | `ApprovalExpireResendDaily` | ทุกวัน 06:00 | `src/expire_and_resend.py` |
 | `ApprovalSendMonthly` | วันที่ 25 06:30 | `src/send_monthly.py` |
 | `ApprovalUnifiedMonthly` | วันที่ 1 03:00 | `src/scan_unified.py` (cycle = เดือนก่อนหน้า) |
-| `ApprovalRetentionDaily` | **ปิดไว้** (ยังไม่ผ่านการทดสอบ ไม่ลงทะเบียนโดยค่าเริ่มต้น) | `src/retention_purge.py` — เปิดด้วย `register_tasks.ps1 -EnableRetention` |
+| `ApprovalSnapshotRetentionMonthly` | **ปิดไว้** (ไม่ลงทะเบียนโดยค่าเริ่มต้น) | `src/retention_snapshot_tables.py` — ลบ `NON_SAP_<yyyyMM>` / `SAP_<yyyyMM>` ที่ครบ 1 ปี เปิดด้วย `register_tasks.ps1 -EnableSnapshotRetention` |
 
 escalate (`ApprovalEscalateAdminDaily`) เลิกใช้และลบโค้ดแล้ว: การ์ดทุกใบส่งถึง owner และ admin พร้อมกันอยู่แล้ว
 
@@ -77,19 +77,20 @@ Approval_POC/
 │  ├─ send_monthly.py            วันที่ 25: ส่งการ์ดใบแรกให้ทุกบริษัทที่ active
 │  ├─ send_card.py               1 บริษัท: clone snapshot → export Excel → ยิง PA → บันทึก PENDING
 │  ├─ card_builder.py · pa_client.py   ปั้น Adaptive Card / ยิง Power Automate
-│  ├─ callback_app.py            FastAPI: รับ APPROVE/REJECT   · audit_store.py (idempotency + audit)
+│  ├─ callback_app.py            อ่านผล APPROVE/REJECT จาก SharePoint List (authz + stamp) · audit_store.py (idempotency + audit)
 │  ├─ approval_store.py          state machine ของ approval_status (conditional UPDATE)
 │  ├─ expire_and_resend.py      งานรายวัน   · resubmit_card.py (ส่งใหม่หลัง REJECT/EXPIRED, สั่งมือ)
 │  ├─ sync_routing_from_sharepoint.py   List → routing_rule   · source_discovery.py · source_registration.py
 │  ├─ snapshot_source.py         clone ตอนส่งการ์ด            · sharepoint_export.py (Excel → SharePoint)
 │  ├─ scan_unified.py            วันที่ 1: scan APPROVED → merge → closure → snapshot
 │  ├─ unified_load.py · wide_merge.py · wide_layout.py   engine merge + นิยามตาราง WIDE
-│  ├─ snapshot_unified.py        snapshot รายเดือน   · retention_purge.py   ล้างข้อมูลเก่า
+│  ├─ snapshot_unified.py        snapshot รายเดือน   · retention_snapshot_tables.py   ลบ snapshot ครบ 1 ปี
 │  ├─ config_store.py · target_systems.py · error_text.py · manage_approver.py
 │  └─ scan_load.py · snapshot.py       [legacy] เส้นทาง CANONICAL เดิม
 ├─ sql/                          schema.sql, wide_non_sap.sql, wide_sap.sql, approval_snapshot.sql, ops_freshness.sql, migrate_*.sql
 ├─ scripts/                      เครื่องมือ: ลงทะเบียน source, จัดการ SharePoint List (sp_*), สร้าง DDL, helper ทดสอบ (ขึ้นต้น _)
 ├─ scheduler/                    wrapper .ps1 + register_tasks.ps1 (ดู scheduler/README.md)
+├─ legacy_callback/              ทางรับผล HTTP เดิม (FastAPI + tunnel) เก็บไว้ใช้เมื่อจำเป็น ดู legacy_callback/README.md
 ├─ run/                          สคริปต์ช่วยรันมือ (บางตัว legacy ดู HOW_TO_RUN.md)
 ├─ tests/                        เทสต์ regression ต่อ Azure SQL จริง
 ├─ sandbox/                      test ladder, สคริปต์ตรวจ WIDE/Excel/guard, mock callback
@@ -110,8 +111,8 @@ Approval_POC/
 | `docs/log_flow.md`, `docs/log_logic_detail.md` | ตาราง log ทุกตัว |
 | `docs/sharepoint_config_list_setup.md` | ตั้งค่า List `Approver Config` และสิทธิ์ |
 | `docs/sharepoint_export_setup.md` | ตั้งค่าอัปโหลด Excel (Graph app-only) |
-| `docs/callback_tunnel_setup.md` | เปิด callback ให้ Power Automate เรียกได้ (tunnel) |
-| `docs/design_retention.md`, `docs/design_scan_load.md` | retention · scan/load แบบ legacy |
+| `docs/sharepoint_results_setup.md` | ตั้ง List `ApprovalLog` + แก้ flow ของ Power Automate (ทางรับผลหลัก) |
+| `docs/design_retention.md`, `docs/design_scan_load.md` | retention (snapshot รายเดือน) · scan/load แบบ legacy |
 | `docs/test_results_events.md` | ผลทดสอบรายเหตุการณ์และปัญหาที่เคยเจอ |
 | `docs/secret_rotation_checklist.md` | ขั้นตอนเปลี่ยนความลับ |
 
@@ -132,8 +133,8 @@ macOS: ต้อง `export DYLD_LIBRARY_PATH=/opt/homebrew/opt/openssl@3/lib` �
 ```powershell
 Copy-Item .env.example .env
 ```
-ค่าที่ต้องมี: `AZURE_SQL_*`, `CALLBACK_TOKEN`, `POWER_AUTOMATE_FLOW_URL`, `SP_TENANT`, `SP_SITE_URL`, `SP_CLIENT_ID`, `SP_CLIENT_SECRET`
-(และ `SP_DOC_LIBRARY` / `SP_ROOT_FOLDER` สำหรับ Excel) · ตัวเลือก: `SYNC_ALLOWED_DOMAINS`, `EXPORT_HIDE_COLUMNS`, `SCAN_DELETE_PCT`, `SCAN_DELETE_MIN`
+ค่าที่ต้องมี: `AZURE_SQL_*`, `POWER_AUTOMATE_FLOW_URL`, `SP_TENANT`, `SP_SITE_URL`, `SP_CLIENT_ID`, `SP_CLIENT_SECRET`
+(และ `SP_DOC_LIBRARY` / `SP_ROOT_FOLDER` สำหรับ Excel; `SP_RESULT_LIST`, `MAIL_SENDER`, `ADMIN_ALERT_EMAIL` สำหรับรับผลอนุมัติและอีเมลผล) · ตัวเลือก: `SYNC_ALLOWED_DOMAINS`, `EXPORT_HIDE_COLUMNS`, `SCAN_DELETE_PCT`, `SCAN_DELETE_MIN`
 > `.env` ถูก gitignore ห้าม commit ค่าจริง
 
 ### ก้าว 2 — เปิด firewall Azure SQL
@@ -181,7 +182,7 @@ py sandbox/_verify_wide_flow.py --shape sap
 # PowerShell แบบ Administrator
 powershell -ExecutionPolicy Bypass -File scheduler\register_tasks.ps1
 ```
-ดู `scheduler/README.md` · callback ต้องรันค้าง (`run\callback.ps1`) และเข้าถึงได้จาก Power Automate ดู `docs/callback_tunnel_setup.md`
+ดู `scheduler/README.md` · ผลอนุมัติอ่านโดย task `ApprovalPollResults` (ทุก 30 นาที) และ `ApprovalCloseCycleMonthly` (วันที่ 1 06:00) ไม่ต้องเปิด callback/tunnel
 
 ---
 
@@ -200,8 +201,8 @@ powershell -ExecutionPolicy Bypass -File scheduler\register_tasks.ps1
 
 ## สิ่งที่ต้องทำก่อนขึ้น production
 
-- **ความลับ:** เปลี่ยน `POWER_AUTOMATE_FLOW_URL`, `CALLBACK_TOKEN`, `SP_CLIENT_SECRET` ที่เคยใช้ตอนทดสอบ (`docs/secret_rotation_checklist.md`)
-- **callback:** deploy บนเครื่องที่เข้าถึงได้ถาวรพร้อม TLS (ตอนทดสอบใช้ tunnel); ปิดการเทียบด้วย UPN (`CALLBACK_ALLOW_UPN_FALLBACK`) แล้วใช้ Entra object id (`SYNC_ENTRA_LOOKUP=1`)
+- **ความลับ:** เปลี่ยน `POWER_AUTOMATE_FLOW_URL`, `SP_CLIENT_SECRET` ที่เคยใช้ตอนทดสอบ (`docs/secret_rotation_checklist.md`)
+- **ผลอนุมัติ:** จำกัดสิทธิ์ List `ApprovalLog` ให้ connection ของ Power Automate เพิ่มแถวได้อย่างเดียว (ความถูกต้องของ `responder_email` พึ่งสิทธิ์นี้ ดู `docs/sharepoint_results_setup.md`)
 - **สิทธิ์และ masking ของตารางปลายทาง:** ตอนนี้ตาราง `non_sap_target` / `sap_target` เก็บคอลัมน์ละเอียดอ่อนครบ (เลขบัตร ภาษี ธนาคาร เงินเดือน) ยังไม่ได้ตั้งสิทธิ์/masking; ไฟล์ Excel ซ่อนคอลัมน์เหล่านี้แล้ว แต่ต้องตั้งสิทธิ์โฟลเดอร์ `Approval_Exports` ใน SharePoint
 - **ยังไม่ได้ทดสอบ:** Windows Task Scheduler จริง และการกดการ์ดใน Teams ผ่าน tunnel จริง (ที่ผ่านมาจำลองการกดผ่าน callback ในเครื่อง)
 - **ข้อจำกัดที่รู้:** ดู `docs/system_overview.md` หัวข้อ 10

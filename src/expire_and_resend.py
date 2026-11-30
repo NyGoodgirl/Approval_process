@@ -223,6 +223,15 @@ def main() -> int:
     args = ap.parse_args()
 
     plan = args.dry_run or os.environ.get("DRY_RUN", "").strip() == "1"
+    # อ่านผลที่ผู้อนุมัติกดไว้ใน SharePoint list ก่อนทุกครั้ง ไม่งั้นคำตอบที่กดก่อนหมดอายุ
+    # แต่ Python ยังไม่ได้อ่าน (รอบ 30 นาที) จะโดน mark EXPIRED แล้วหายไป
+    if not plan and not args.no_send and args.now is None:
+        try:
+            from callback_app import run_pass
+            run_pass(lock_wait_seconds=120)
+        except Exception as exc:  # noqa: BLE001 — อ่านผลล้มต้องไม่บล็อกงานหมดอายุ
+            print(f"[WARN] อ่านผลจาก SharePoint ก่อน expire ไม่สำเร็จ: {type(exc).__name__}",
+                  file=sys.stderr)
     summary = expire_and_resend(now_utc=args.now, dry_run=args.no_send, plan_only=plan,
                                 expiry_hours=args.expiry_hours,
                                 source_key=args.source_key,

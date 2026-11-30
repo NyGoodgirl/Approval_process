@@ -22,3 +22,5 @@ scheduler/logs/
 data/*.xlsx
 # macOS
 .DS_Store
+
+backup_*.env

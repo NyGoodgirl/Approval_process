@@ -1,4 +1,4 @@
-# ภาพรวมระบบ Team Approval — ลอจิกปัจจุบัน
+# ภาพรวมระบบ Team Approval 
 
 เอกสารหลักสำหรับอ่านก่อนเขียน test case: ระบบทำอะไร ทำงานตามลำดับไหน ผลลัพธ์/รหัสผลมีอะไรบ้าง
 เขียนจากโค้ดจริง (`src/*.py`, `sql/*.sql`) รายละเอียดเชิงลึกแยกไฟล์ (ดูหัวข้อ 11)
@@ -22,8 +22,8 @@
 |---|---|
 | SharePoint List `Approver Config` | 1 แถว = 1 บริษัท: owner (ผู้อนุมัติ), admin (กดแทน), Active |
 | Azure SQL `datatank_thai` | `hr` (ข้อมูลจาก HR data team), `approval` (state/config/snapshot), `ops` (freshness), `dbo` (ตารางปลายทาง) |
-| Power Automate (PA) | รับ payload จาก `send_card` แล้วส่งการ์ดถึงผู้รับ; ยิงผลที่กดกลับมาที่ callback |
-| FastAPI callback (`src/callback_app.py`) | รับผล APPROVE/REJECT (Bearer token) |
+| Power Automate (PA) | รับ payload จาก `send_card` แล้วส่งการ์ดถึงผู้รับ; เมื่อมีคนกดจะเพิ่ม 1 แถวใน SharePoint List `ApprovalLog` |
+| `src/callback_app.py` (+ `approval_list.py`) | อ่าน item ที่ผู้อนุมัติกดจาก List `ApprovalLog` (task ทุก 30 นาที และก่อน expire) บันทึกผลลง DB ส่งอีเมล `[Recorded]`/`[Not Recorded]` แล้วลบ item ไม่มี HTTP endpoint แล้ว |
 | Microsoft Graph (app-only) | อ่าน/เขียนสถานะ SharePoint List และอัปโหลดไฟล์ Excel ให้ปุ่ม "View records" |
 | Windows Task Scheduler (`scheduler/`) | รันงานอัตโนมัติ 4 งาน (retention ปิดไว้ ยังไม่ทดสอบ) (หัวข้อ 3) |
 
@@ -64,7 +64,9 @@ dbo.NON_SAP_<yyyyMM> | dbo.SAP_<yyyyMM>
 
 | เมื่อไร | งาน (Task) | คำสั่ง | ทำอะไร |
 |---|---|---|---|
-| ปิดไว้ (ปกติ 04:00) | `ApprovalRetentionDaily` | `src/retention_purge.py` | ลบแถว log/snapshot เก่า — ยังไม่ผ่านการทดสอบ จึงไม่ลงทะเบียนโดยค่าเริ่มต้น (เปิดด้วย `register_tasks.ps1 -EnableRetention`) |
+| ปิดไว้ (วันที่ 1 04:30) | `ApprovalSnapshotRetentionMonthly` | `src/retention_snapshot_tables.py` | ลบตาราง `NON_SAP_<yyyyMM>` / `SAP_<yyyyMM>` ที่ครบ 1 ปี (เปิดด้วย `register_tasks.ps1 -EnableSnapshotRetention`) |
+| ทุก 30 นาที | `ApprovalPollResults` | `src/callback_app.py` | List `ApprovalLog` → `approval_status`/`approval_log` + อีเมลผล (หัวข้อ 6) |
+| วันที่ 1 06:00 | `ApprovalCloseCycleMonthly` | `src/callback_app.py --close-cycle auto` | อ่านผลรอบสุดท้าย แล้วลบ item ที่ค้างของเดือนก่อน (หัวข้อ 6) |
 | ทุกวัน 05:30 | `ApprovalSyncConfigDaily` | `src/sync_routing_from_sharepoint.py` | List → `routing_rule` (หัวข้อ 4) |
 | ทุกวัน 06:00 | `ApprovalExpireResendDaily` | `src/expire_and_resend.py` | การ์ดหมดอายุ → ส่งใบใหม่ (หัวข้อ 6) |
 | วันที่ 25 06:30 | `ApprovalSendMonthly` | `src/send_monthly.py` | ส่งการ์ดใบแรกของรอบให้ทุกบริษัทที่ active (หัวข้อ 5) |
@@ -132,25 +134,33 @@ dbo.NON_SAP_<yyyyMM> | dbo.SAP_<yyyyMM>
 
 ---
 
-## 6. Callback: ผู้อนุมัติกดการ์ด
+## 6. รับผลอนุมัติ: ผู้อนุมัติกดการ์ด
 
-`POST /approval/callback` (Bearer `CALLBACK_TOKEN`; token ว่าง = ปฏิเสธ 503 เว้นแต่ `CALLBACK_ALLOW_NO_AUTH=1` สำหรับ dev)
+PA เก็บ 1 item ต่อผู้รับใน List `ApprovalLog` (`event_id`, `request_id`, `cycle_id`, `card_version`, `action`, `responded_at`, `responder_email`): `action=pending` ตอนส่งการ์ด แล้วเป็น `approve`/`reject` ตอนกด `callback_app.py` (task `ApprovalPollResults` ทุก 30 นาที และก่อน `expire_and_resend`) อ่าน item ที่กดแล้วและ `process_status` เป็น `new`/`failed`/`recorded` เรียงตาม `responded_at` (ก่อนสุดชนะ) แล้วเข้า `process_decision` ลำดับด้านล่าง:
+- ไม่มี token/HTTP: ความเชื่อถือมาจากสิทธิ์เขียน List (ให้ connection ของ PA เพิ่มแถวได้อย่างเดียว) และ Python อ่านด้วย Graph app-only
+- **สิทธิ์เทียบด้วยอีเมลอย่างเดียว** (`responder_email` เทียบ `approver_upn`/`admin_upn` ไม่สนตัวพิมพ์ ไม่ใช้ object id) เพื่อรองรับผู้อนุมัติต่าง tenant
+- `responded_at` = `createdDateTime` ของแถวใน List (server เป็นคนตั้ง) ไม่ใช่เวลาที่ Python อ่าน
+- บันทึกสำเร็จ: ตั้ง `process_status=recorded` → ลบ item `pending` ของผู้รับอีกคนในการ์ดเดียวกัน (item ที่กดแล้วของอีกคนไม่ลบ ให้ประมวลผลเองแล้วได้ `[Not Recorded]`) → ส่ง `[Recorded]` ถึง `responder_email` → ลบ item
+- ไม่บันทึก (`NOT_PENDING`, `STALE_CARD`, `EXPIRED`, `NOT_OWNER_OR_ADMIN`, `UNKNOWN_REQUEST`, `NO_ROUTING_CONFIG`, ข้อมูลผิด): ส่ง `[Not Recorded]` พร้อมเหตุผล → ลบ item (เหตุผลอยู่ใน log ของ task ไม่มีข้อมูลส่วนบุคคล)
+- ส่งอีเมล `[Recorded]` ไม่สำเร็จ: item ค้างเป็น `recorded` รอบหน้าทำแค่ส่งอีเมลและลบ ไม่บันทึกซ้ำ
+- `action=error` (PA ส่งอีเมลอนุมัติไม่สำเร็จ) แจ้งผู้ดูแล (`ADMIN_ALERT_EMAIL`) แล้วลบ; `no_response` ลบ; `pending` ไม่แตะ
+- ส่งใหม่ (`send_card` v>1) ลบ item ของการ์ดใบเก่า; ปิดรอบวันที่ 1 06:00 ลบ item ที่ค้างของเดือนก่อนทั้งหมด
+- DB ล้ม → ตั้ง `process_status=failed` ไม่ลบ ลองใหม่รอบหน้า (exit 1) แจ้งผู้ดูแลเมื่อค้างครบ `ALERT_AFTER_MINUTES` (default 90)
+- ผู้กดได้อีเมลผลภายใน ~30 นาที ส่วนกรณีที่ PA รู้คำตอบทันที (item ถูกลบ/ไม่ใช่ pending) PA ส่ง `[Not Recorded]` เอง ดู `docs/sharepoint_results_setup.md`
 
-ลำดับ: ตรวจ token → ตรวจ payload → หาการ์ดจาก `approval_status` → หา rule → ตรวจสิทธิ์ → `claim` audit → ประทับสถานะ → ปิด audit
+
+ลำดับ: ตรวจแถว → หาการ์ดจาก `approval_status` → หา rule → ตรวจสิทธิ์ → `claim` audit → ประทับสถานะ → ปิด audit → อีเมลผล → ลบ item
 
 | ผลที่ตอบ | เมื่อ | บันทึก `approval_log` |
 |---|---|---|
-| HTTP 401 | ไม่มี/ผิด Bearer | — |
-| HTTP 503 | token ฝั่ง server ว่าง (ไม่ได้เปิด no-auth) | — |
-| HTTP 400 | payload ผิด (decision ไม่ใช่ APPROVE/REJECT, id ผิดรูปแบบ, `responder_email` ไม่ใช่อีเมล, ฟิลด์ยาวเกิน/มีอักขระควบคุม) หรือ `event_id` ซ้ำแต่ข้อมูลต่าง | — |
 | `UNAUTHORIZED_RESPONDER` + reason | `UNKNOWN_REQUEST` (ไม่มีการ์ด), `NO_ROUTING_CONFIG`, `NOT_OWNER_OR_ADMIN` | ไม่เขียน (ปฏิเสธก่อน claim) |
 | `DUPLICATE_IGNORED` | `event_id` นี้เคยถูกประมวลแล้ว (หรือกำลังประมวลไม่เกิน 300 วินาที) | ไม่เพิ่มแถว |
 | `REJECTED_STAMP` + reason | `NOT_PENDING` (ตัดสินไปแล้ว/หมดอายุแล้ว; ยกเว้นกรณี `already recorded` ด้านล่าง), `STALE_CARD` (card_version ไม่ใช่ใบล่าสุด), `EXPIRED` (เลย `expires_at`) | `processing_status = IGNORED`, เหตุผลที่ `error_type` |
 | `COMPLETED` | กดใบล่าสุดที่ PENDING และยังไม่หมดอายุ | `processing_status = COMPLETED` |
 | `COMPLETED` + `"note": "already recorded"` | `mark_decision` ได้ `NOT_PENDING` แต่แถวการ์ดเก็บคำตัดสินนี้ไว้แล้ว (`APPROVED` สำหรับ APPROVE / `REJECTED` สำหรับ REJECT) บน `card_version` เดียวกัน, `responded_by` เดียวกัน (ไม่สนตัวพิมพ์), `responder_role` เดียวกัน: รอบก่อน stamp ผ่านแต่ `complete()` ล้ม (HTTP 500) แล้ว PA retry | ปิดแถวเป็น `COMPLETED` |
-| HTTP 500 `processing failed` | stamp/audit ล้ม | `FAILED` (เก็บเฉพาะชื่อ exception) retry ได้ |
+| (`process_status=failed`) | stamp/audit ล้ม (เช่น DB ล้ม) | `FAILED` (เก็บเฉพาะชื่อ exception) รอบหน้าลองใหม่ได้ |
 
-- สิทธิ์: owner หรือ admin ของ rule เทียบด้วย **Entra object id**; เทียบด้วย UPN ได้เฉพาะเมื่อตั้ง `CALLBACK_ALLOW_UPN_FALLBACK=1` และ rule ไม่มี object id (dev/POC)
+- สิทธิ์: `responder_email` ต้องตรงกับ `approver_upn` (owner) หรือ `admin_upn` (admin) ของ rule เทียบแบบไม่สนตัวพิมพ์ ไม่ใช้ Entra object id จึงรองรับผู้อนุมัติต่าง tenant
 - admin กด → `responder_role=ADMIN`, `acted_on_behalf_of` = UPN ของ owner; owner กด → `OWNER`
 - ประทับสถานะ atomic: `UPDATE ... WHERE status='PENDING' AND card_version=... AND expires_at > เวลาที่กด`
 - `PROCESSING` ที่ค้างเกิน 300 วินาที (process เดิมตาย) retry เข้ารับช่วงต่อได้
@@ -250,7 +260,7 @@ exit code: **0** ไม่มี error (ใบที่แพ้ race กับ 
 
 | งาน | รายละเอียด |
 |---|---|
-| retention (`src/retention_purge.py`, **ปิดไว้ ยังไม่ทดสอบ**) | ลบ `scan_load_log`, `approval_log` และ snapshot ของการ์ดที่จบแล้ว (REJECTED, EXPIRED, APPROVED+LOADED) ที่เก่ากว่า 365 วัน (`--days`, ขั้นต่ำ 30) ทีละ batch; มี `--dry-run` |
+| retention (`src/retention_snapshot_tables.py`, **ปิดไว้**) | `DROP TABLE` ตาราง `NON_SAP_<yyyyMM>` / `SAP_<yyyyMM>` ที่ครบ 12 เดือน; มี `--dry-run` |
 | freshness | `ops.source_load_status` (ผลโหลดล่าสุดต่อ source+company) และ view `ops.v_source_freshness` / `ops.v_source_sla_history` (flag `NEVER_LOADED`/`CLOSED`/`FAILING`/`STALE`/`OK`) ครอบคลุมทั้ง SAP และ NON_SAP (คอลัมน์ `source_system`) |
 | ประวัติผู้อนุมัติ | `approval.routing_rule_history` (ค่าเดิม/ใหม่ + ใครแก้ใน List) |
 
@@ -285,7 +295,7 @@ exit code: **0** ไม่มี error (ใบที่แพ้ race กับ 
 | `docs/design_unified_target.md`, `docs/design_approval_snapshot.md` | ดีไซน์ merge (SCD2) และ snapshot ตอนส่งการ์ด |
 | `docs/unified_operations_guide.md` | คู่มือ merge/snapshot/log สำหรับผู้ดูแล + แก้ปัญหา |
 | `docs/flow_reference.md`, `docs/log_flow.md`, `docs/log_logic_detail.md` | รายละเอียดแต่ละ flow และ log |
-| `docs/sharepoint_config_list_setup.md`, `docs/sharepoint_export_setup.md`, `docs/callback_tunnel_setup.md` | ตั้งค่า List, Excel export, callback |
+| `docs/sharepoint_config_list_setup.md`, `docs/sharepoint_export_setup.md`, `docs/sharepoint_results_setup.md` | ตั้งค่า List, Excel export, List ผลอนุมัติ |
 | `docs/design_retention.md`, `docs/design_scan_load.md` | retention และ scan/load แบบ legacy |
 | `sandbox/TEST_LADDER.md` | ลำดับทดสอบ + สถานการณ์ end-to-end ตามปฏิทิน |
 | `docs/test_results_events.md` | ผลทดสอบในอดีตและปัญหาที่เคยเจอ |

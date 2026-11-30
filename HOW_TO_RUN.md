@@ -38,19 +38,18 @@ py src\sync_routing_from_sharepoint.py                # เขียน routing_
 
 ---
 
-## 2. เปิด callback (รับผลที่กดการ์ด)
-
-ต้องเปิดค้างไว้ให้ Power Automate เรียก (หน้าต่างแยก):
+## 2. รับผลที่กดการ์ด (อ่านจาก SharePoint List)
+ไม่ต้องเปิด server หรือ tunnel: Power Automate เก็บผลที่กดไว้ใน List `ApprovalLog` แล้ว Python อ่านทุก 30 นาที
 ```powershell
-py -m uvicorn callback_app:app --app-dir src --host 0.0.0.0 --port 8080      # หรือ .\run\callback.ps1
+py src\callback_app.py --dry-run          # ดู item ที่รอ ไม่เขียน DB/List ไม่ส่งอีเมล
+py src\callback_app.py                    # ประมวลผลหนึ่งรอบ (บันทึก DB + อีเมล [Recorded]/[Not Recorded] + ลบ item)
+py src\callback_app.py --close-cycle auto # ปิดรอบ: ลบ item ที่ค้างของเดือนก่อน (วันที่ 1 06:00)
 ```
-- endpoint: `GET /health`, `POST /approval/callback` (Bearer = `CALLBACK_TOKEN`; ว่าง = 503)
-- dev: เปิด tunnel ให้เข้าจากอินเทอร์เน็ตได้ (`docs/callback_tunnel_setup.md`) แล้วใส่ URL ใน flow ของ Power Automate
-- ตรวจพอร์ตว่าไม่ถูก server เก่าถือไว้: ถ้าเปิด uvicorn ซ้อนบนพอร์ตเดิม ตัวใหม่จะไม่ขึ้นและตัวเก่า (โค้ดเก่า) จะรับคำขอต่อ
-- dev เท่านั้น: `CALLBACK_ALLOW_UPN_FALLBACK=1` ให้เทียบ UPN เมื่อ rule ไม่มี Entra object id · `CALLBACK_ALLOW_NO_AUTH=1` ข้าม token
-
-ผลการ์ดที่กดขึ้น `APPROVED`/`REJECTED` ใน `approval_status`; ผลของ callback ทุกแบบ (`COMPLETED`, `DUPLICATE_IGNORED`, `REJECTED_STAMP`, `UNAUTHORIZED_RESPONDER`) ดู `docs/system_overview.md` หัวข้อ 6
-
+- ตั้งเวลาอัตโนมัติด้วย `scheduler\register_tasks.ps1` (`ApprovalPollResults` ทุก 30 นาที, `ApprovalCloseCycleMonthly` วันที่ 1 06:00)
+- ต้องมี `SP_*` (Graph app-only) ใน `.env`; ตั้ง `MAIL_SENDER` และ `ADMIN_ALERT_EMAIL` เพื่อให้ส่งอีเมลผลและแจ้งผู้ดูแล (ว่าง = ไม่ส่งอีเมล)
+- ตั้งค่า List และ flow ของ Power Automate: `docs/sharepoint_results_setup.md` · ลอจิก: `docs/system_overview.md` หัวข้อ 6
+- ทาง HTTP เดิม (uvicorn + tunnel) อยู่ที่ `legacy_callback/` ไม่ได้ใช้ในระบบหลัก
+ผลการ์ดที่กดขึ้น `APPROVED`/`REJECTED` ใน `approval_status` และ `approval_log` (เหตุผลของการ์ดที่ไม่ถูกบันทึกอยู่ใน `error_type`)
 ---
 
 ## 3. ส่งการ์ด
@@ -153,14 +152,14 @@ py src\snapshot_unified.py --cycle 2026-11 --force            # ข้าม gua
 
 ---
 
-## 6. ล้างข้อมูลเก่า (retention)
-> **ปิดไว้ก่อน:** `ApprovalRetentionDaily` ยังไม่ผ่านการทดสอบ `register_tasks.ps1` จึงไม่ลงทะเบียนให้ (เปิดด้วย `-EnableRetention` เมื่อพร้อม) ลองด้วยมือเฉพาะ `--dry-run` ก่อน
+## 6. ลบ snapshot รายเดือนที่ครบ 1 ปี (retention)
+> **ปิดไว้ก่อน:** `register_tasks.ps1` ไม่ลงทะเบียน `ApprovalSnapshotRetentionMonthly` ให้ (เปิดด้วย `-EnableSnapshotRetention`) เพราะ `DROP TABLE` กู้คืนไม่ได้ ลอง `--dry-run` ก่อน
 
 ```powershell
-py src\retention_purge.py --dry-run          # นับแถวที่จะลบ
-py src\retention_purge.py [--days 365] [--batch-size 5000]
+py src\retention_snapshot_tables.py --dry-run     # แสดงตารางที่จะลบ
+py src\retention_snapshot_tables.py [--months 12]
 ```
-ลบ `scan_load_log`, `approval_log` และ snapshot ตอนส่งการ์ดของการ์ดที่จบแล้ว (REJECTED, EXPIRED, APPROVED+LOADED) ที่เก่ากว่า `--days` (ขั้นต่ำ 30)
+`DROP TABLE` เฉพาะ `dbo.NON_SAP_<yyyyMM>` / `dbo.SAP_<yyyyMM>` ที่ครบ 12 เดือนขึ้นไป (ขั้นต่ำ 12) ไม่แตะตารางอื่น
 
 ---
 
@@ -217,7 +216,7 @@ powershell -ExecutionPolicy Bypass -File scheduler\register_tasks.ps1
 ```
 ลงทะเบียน 4 งาน (และถอน `ApprovalEscalateAdminDaily` / `ApprovalScanLoadMonthly` ที่เลิกใช้ออกให้): `ApprovalSyncConfigDaily` 05:30 · `ApprovalExpireResendDaily` 06:00 · `ApprovalSendMonthly` วันที่ 25 06:30 ·
 `ApprovalUnifiedMonthly` วันที่ 1 03:00 · log ที่ `scheduler\logs\` · ถอน: `... register_tasks.ps1 -Unregister`
-`ApprovalRetentionDaily` (04:00) ปิดไว้ ยังไม่ผ่านการทดสอบ ลงทะเบียนเมื่อใส่ `-EnableRetention` (และถอน task เดิมที่ค้างอยู่ให้ถ้าไม่ใส่)
+`ApprovalSnapshotRetentionMonthly` (วันที่ 1 04:30) ปิดไว้ ลงทะเบียนเมื่อใส่ `-EnableSnapshotRetention` (และถอน `ApprovalRetentionDaily` เดิมที่ค้างอยู่ให้)
 รายละเอียดและการรัน wrapper ด้วยมือ: `scheduler/README.md`
 
 ---
@@ -226,8 +225,8 @@ powershell -ExecutionPolicy Bypass -File scheduler\register_tasks.ps1
 
 | สคริปต์ | สถานะ |
 |---|---|
-| `send.ps1` (ส่ง args ต่อให้ `send_card.py`; `-DryRun` = `--dry-run` แผนล้วน, `-NoSend` = `--no-send`), `callback.ps1` (เปิด uvicorn) | ใช้ได้ |
-| `unified.ps1` (`unified_load.py`), `retention.ps1` | ใช้ได้ |
+| `send.ps1` (ส่ง args ต่อให้ `send_card.py`; `-DryRun` = `--dry-run` แผนล้วน, `-NoSend` = `--no-send`) | ใช้ได้ (`callback.ps1` ย้ายไป `legacy_callback/`) |
+| `unified.ps1` (`unified_load.py`) | ใช้ได้ |
 | `scanlog.ps1`, `show-log.ps1`, `status.ps1` | ใช้ได้บางส่วน: บางตัวอ่าน `hr_position_target` / ตั้งต้นจาก `DEMO_`/`HR_POSITION` ให้ใช้ SQL หัวข้อ 8 แทน |
 | `scan.ps1`, `snapshot.ps1` | **legacy** (`scan_load.py` / `snapshot.py` → `hr_position_target`) ไม่ใช่เส้นทางจริง |
 | `_manual_resend.py` | ใช้ได้: ส่งการ์ด PENDING ใบใหม่ (`card_version+1`) เมื่อผู้รับไม่ได้รับการ์ด `py run\_manual_resend.py --cycle 2026-11 --request SAP_0250:0250 [--dry-run | --no-send]` (`--dry-run` = ดูแผนว่าจะ bump เป็น cv+1 ไม่เขียนอะไร; `--no-send` = bump + บันทึกการ์ดใหม่แต่ไม่ยิง PA) (ตัวอย่าง `HR_POSITION` ใน docstring ใช้ไม่ได้) |

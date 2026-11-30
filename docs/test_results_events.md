@@ -7,7 +7,7 @@
 > และลำดับทดสอบที่รันซ้ำได้ ดู `sandbox/TEST_LADDER.md`. ที่ไหนที่ผลในอดีตต่างจากโค้ดปัจจุบัน มีหมายเหตุ **[ปัจจุบัน]** กำกับ
 > **หมายเหตุ:** ต่อมาลบ `escalate_to_admin.py` และคอลัมน์ `approval_status.escalated_at` ออกแล้ว ผลที่อ้างถึงสองอย่างนี้ในตารางข้างล่างเป็นบันทึกในอดีตเท่านั้น
 
-เอกสารที่เกี่ยวข้อง: `docs/callback_tunnel_setup.md` (วิธีเปิด callback + ngrok, การตรวจสิทธิ์ผู้กด),
+เอกสารที่เกี่ยวข้อง: `legacy_callback/callback_tunnel_setup.md` (วิธีเปิด callback + ngrok, การตรวจสิทธิ์ผู้กด),
 `docs/flow_reference.md` (อธิบายแต่ละ flow), `sandbox/TEST_LADDER.md` (ลำดับทดสอบ)
 
 ## 1. สภาพแวดล้อมที่ใช้ทดสอบ
@@ -56,8 +56,8 @@
 |---|---|---|
 | flow ล้มที่ `addHours` | flow อ่าน `expires_at_utc` แต่ Python ส่ง `expires_at` (เปลี่ยนชื่อ) ทำให้ได้ null และอีเมลไม่ถูกส่ง | แก้ใน flow แล้ว (ทำโดยเจ้าของ flow) |
 | callback ปฏิเสธทุกการกด | callback ตรวจสิทธิ์แบบ fail-closed: ไม่มี object id และไม่เปิด fallback = ปฏิเสธ (ตอนต้นวันที่เคย "ผ่าน" เพราะโค้ดเดิมข้ามการตรวจเมื่อ object id ว่าง) | dev: เปิด `CALLBACK_ALLOW_UPN_FALLBACK=1`; prod: ยังต้องตัดสินใจเรื่องการยืนยันตัวตน |
-| callback เปิดโล่งเมื่อ token ว่าง | โค้ดเดิม `CALLBACK_TOKEN` ว่าง = ข้ามการตรวจ Bearer | **แก้แล้ว:** fail-closed — token ว่าง = HTTP 503 `callback auth not configured`; ข้ามได้เฉพาะตั้ง `CALLBACK_ALLOW_NO_AUTH=1` โดยเจตนา (ยกเว้น `sandbox/mock_callback_server.py` ที่ยังข้าม auth เมื่อ token ว่าง) |
-| `retention_purge.py` ล้ม | collation conflict ใน snapshot purge (`cycle_id` ต่าง collation) ทำให้งาน retention รายวันน่าจะล้ม | แก้แล้ว (ระบุ `COLLATE Latin1_General_100_CS_AS`); ตรวจด้วยข้อมูลจำลอง + `sandbox/_verify_wide_flow.py` ไม่มี unit test ตรงใน `tests/` |
+| callback เปิดโล่งเมื่อ token ว่าง | โค้ดเดิม `CALLBACK_TOKEN` ว่าง = ข้ามการตรวจ Bearer | **แก้แล้ว:** fail-closed — token ว่าง = HTTP 503 `callback auth not configured`; ข้ามได้เฉพาะตั้ง `CALLBACK_ALLOW_NO_AUTH=1` โดยเจตนา (ยกเว้น `legacy_callback/mock_callback_server.py` ที่ยังข้าม auth เมื่อ token ว่าง) |
+| `retention_purge.py` (เลิกใช้และลบแล้ว) ล้ม | collation conflict ใน snapshot purge (`cycle_id` ต่าง collation) ทำให้งาน retention รายวันน่าจะล้ม | แก้แล้ว (ระบุ `COLLATE Latin1_General_100_CS_AS`); ตรวจด้วยข้อมูลจำลอง + `sandbox/_verify_wide_flow.py` ไม่มี unit test ตรงใน `tests/` |
 | `approval_log` ขึ้น COMPLETED แม้ไม่ถูกนำไปใช้ | แถวของคนที่กดทีหลังดูเหมือนการตัดสินจริง ต้องดูผลที่ `approval_status` | **แก้แล้ว:** คำตอบที่ไม่เปลี่ยนสถานะ (`REJECTED_STAMP`: `NOT_PENDING`/`STALE_CARD`/`EXPIRED`) บันทึกเป็น `processing_status = IGNORED` เหตุผลที่ `error_type` ดู `sql/migrate_approval_log_ignored.sql` |
 | `responder_role` ค้าง | `register_send` (resend/escalate) รีเซ็ตแถวเป็น PENDING แต่ไม่ล้าง `responder_role` (manual resend ล้าง) — ตรวจกับ DB: แถว EXPIRED ของ `HR_POSITION:1000` ยังมี `responder_role = OWNER` | **แก้แล้ว:** `register_send` (resend/resubmit) ล้าง `responder_role` ทุกครั้งเหมือน manual resend; ใครกดเก็บใน `approval_log`. (แถวทดสอบเก่าที่ระบุไว้ยังเป็นค่าที่บันทึกตอนตรวจ) |
 | dry-run ไม่ใช่ read-only | `expire_and_resend --dry-run` และ `escalate_to_admin --dry-run` เคยข้ามแค่การยิง PA แต่ย้ายสถานะและส่งใหม่ลง DB จริง | **แก้แล้ว** สำหรับ 2 job นี้ (และ `-DryRun` ของ wrapper ใน `scheduler/`): `--dry-run` = ดูแผนเฉยๆ ไม่แก้ DB; ใช้ `--no-send` ถ้าต้องการแก้ DB แต่ไม่ยิง PA. **แก้ครบแล้ว:** `send_card --dry-run` และ `run/_manual_resend.py --dry-run` ก็เป็นแผนล้วนแล้ว (ดูแถวถัดไป) ไม่มีงานไหนเป็นข้อยกเว้น (ยกเว้นแถว log ของ `scan_unified` ตามที่บันทึกไว้) |
@@ -87,7 +87,7 @@
 - เคส 4, 6, 7 ถูกตัดสินที่ flow ของ PA ไม่ใช่ callback: ความถูกต้องขึ้นกับกฎใน flow ที่ผมมองไม่เห็น
   (flow ตัดสินว่า "ตอบแล้ว/หมดอายุ/การ์ดเก่า" ได้อย่างไร) ควรให้เจ้าของ flow ยืนยันว่ากฎตรงกับของ callback
 - การเทียบ UPN ยืนยันตัวตนอ่อนกว่า object id (อีเมลมาจาก flow) ใช้บน dev เท่านั้น ก่อนขึ้น prod ต้องตัดสินใจ
-  เรื่องการยืนยันตัวตนผู้กด (ดู `docs/callback_tunnel_setup.md` หัวข้อ "การตรวจสิทธิ์ผู้กด")
+  เรื่องการยืนยันตัวตนผู้กด (ดู `legacy_callback/callback_tunnel_setup.md` หัวข้อ "การตรวจสิทธิ์ผู้กด")
 - `resend_count` ในแถวสูง (12) เพราะรวมการส่งซ้ำระหว่างทดสอบ ไม่ใช่ resend จริง
 
 ## 6. ชุด test อัตโนมัติ
@@ -133,14 +133,13 @@ source `HR_POSITION` ไม่ active และทุก rule ปิด; ไม�
 - flow PA: ย้ายเข้า solution ของ prod ด้วย service account และใส่ error handling รอบ `Send_to_callback`
 - ยืนยันตัวเลขกับเจ้าของงาน (ปัจจุบันเป็นค่าที่ตั้งเอง): อายุการ์ด 24 ชม., job 06:00 (escalate 07:00 เลิกใช้แล้ว)
   และการส่งหา owner + admin พร้อมกันตั้งแต่แรก
-- deploy โค้ด `retention_purge.py` ที่แก้แล้วไปบน VM และตรวจ log ของงานรายวัน 04:00
 - ตั้ง monitoring และ backup แล้วทดสอบรอบเต็มหนึ่งเดือนใน staging
 
 ### 8.3 งานโค้ดและเอกสารที่ค้าง
 
 - ~~เพิ่มคอลัมน์ `outcome` ใน `approval_log`~~ — ทำเป็น `processing_status = IGNORED` + `error_type` แทนแล้ว (หัวข้อ 4)
 - ~~ล้าง `responder_role` เมื่อส่งการ์ดซ้ำ~~ — ทำแล้วใน `register_send`
-- เพิ่ม test ให้ `retention_purge.py` และเพิ่ม `tests/test_expire_cutoff_unit.py` (กับ `tests/smoke_schema.py`) เข้า `tests/_run_all.py` (ยังไม่อยู่ใน `TESTS`; `scripts/_run_old_tests.py` รันให้ครบ 13 ชุด)
+- เพิ่ม `tests/test_expire_cutoff_unit.py` (กับ `tests/smoke_schema.py`) เข้า `tests/_run_all.py` (ยังไม่อยู่ใน `TESTS`; `scripts/_run_old_tests.py` รันให้ครบ 13 ชุด)
 - เปลี่ยนชื่อพารามิเตอร์ `now_utc` ของ `expire_and_resend` / `escalate_to_admin` (ค่าเป็น ICT) ซึ่ง test ใช้เป็น keyword (ยังชื่อเดิม)
 - `scan_unified --cutoff` ที่ไม่มี offset ถูกตีความเป็นเวลาของเครื่องที่รัน (help ระบุให้ใส่ offset แต่โค้ดไม่บังคับ) (`expire_and_resend --now` ตีความไม่มี offset เป็น ICT)
 - ให้เจ้าของ flow ยืนยันกฎที่ใช้ตัดสินว่า "ตอบแล้ว/หมดอายุ/การ์ดเก่า" ใน flow ให้ตรงกับของ callback (ข้อ 5)

@@ -14,9 +14,9 @@
 ไม่ใช้ FastAPI/uvicorn (เครื่องนี้ไม่มี) — ใช้ http.server ใน stdlib ล้วน รันได้ทันที.
 
 รัน:
-  python3 sandbox/mock_callback_server.py                 # พอร์ต 8080, อ่าน CALLBACK_TOKEN จาก .env
-  python3 sandbox/mock_callback_server.py --port 9000
-  python3 sandbox/mock_callback_server.py --no-auth       # ข้ามตรวจ Bearer (debug)
+  python3 legacy_callback/mock_callback_server.py                 # พอร์ต 8080, อ่าน CALLBACK_TOKEN จาก .env
+  python3 legacy_callback/mock_callback_server.py --port 9000
+  python3 legacy_callback/mock_callback_server.py --no-auth       # ข้ามตรวจ Bearer (debug)
 
 endpoints:
   GET  /health            -> {"status":"ok"}

@@ -3,7 +3,7 @@
 Takes the event_id of the current card from approval_status, so no id has to be typed.
 Token comes from .env (CALLBACK_TOKEN) and is never printed.
 
-  py scripts/_post_callback.py --source-key NON_SAP_UPPC --company 6590 --cycle 2026-11 \
+  py legacy_callback/_post_callback.py --source-key NON_SAP_UPPC --company 6590 --cycle 2026-11 \
       --responder owner@example.com --decision APPROVE [--url http://127.0.0.1:8099/approval/callback]
 """
 import argparse

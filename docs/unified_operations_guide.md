@@ -378,7 +378,7 @@ powershell -ExecutionPolicy Bypass -File scheduler\run_monthly_unified.ps1 -Cycl
 | `ApprovalExpireResendDaily` | ทุกวัน 06:00 | `expire_and_resend.py` |
 | `ApprovalSendMonthly` | วันที่ 25, 06:30 | `send_monthly.py` |
 | `ApprovalUnifiedMonthly` | วันที่ 1, 03:00 | `scan_unified.py` (ผ่าน `run_monthly_unified.ps1`, ไม่ส่ง `--force` / `--overwrite`) |
-| `ApprovalRetentionDaily` | ทุกวัน 04:00 | `retention_purge.py` |
+| `ApprovalSnapshotRetentionMonthly` (ปิดไว้) | วันที่ 1, 04:30 | `retention_snapshot_tables.py` |
 
 `ApprovalScanLoadMonthly` และ `ApprovalEscalateAdminDaily` ถูกเลิกใช้ (ถอนเมื่อลงทะเบียนใหม่) escalate เลิกเพราะการ์ดทุกใบส่งถึง owner และ admin พร้อมกันอยู่แล้ว และใบ escalate (admin คนเดียว, `card_version`+1) ทำให้การ์ดของ owner เป็น `STALE_CARD`; ลบ `src/escalate_to_admin.py` และคอลัมน์ `approval_status.escalated_at` ออกแล้ว
 

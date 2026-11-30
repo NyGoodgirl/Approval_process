@@ -145,6 +145,29 @@ def cycle_cutoff(cycle_id: str) -> Optional[datetime]:
     return datetime(year, month, 1, 0, 0, 0, tzinfo=_ICT)
 
 
+def align_expiry_to_job(now: datetime, expires_at: datetime,
+                        job_time: str = "06:00", min_hours: float = 12) -> datetime:
+    """Move expires_at back to the daily expire job's start time so every card is resent daily.
+
+    The daily job (expire_and_resend, 06:00) resends only cards that are already due. A card
+    sent at 14:00 with a plain 24h life would expire at 14:00 the next day and sit expired
+    until 06:00 the day after. Aligning makes the card expire at the last job time before
+    its plain deadline, so the job that runs right then resends it. If that leaves less than
+    min_hours of life (card sent late in the evening), the next job time is used instead.
+
+    Callers apply this only to normal lifetimes (>= min_hours); short test lifetimes such as
+    --expiry-hours 0 are left as they are.
+    """
+    hh, mm = (int(x) for x in job_time.split(":"))
+    local = expires_at.astimezone(_ICT)
+    aligned = local.replace(hour=hh, minute=mm, second=0, microsecond=0)
+    if aligned > local:
+        aligned -= timedelta(days=1)
+    if aligned - now.astimezone(_ICT) < timedelta(hours=min_hours):
+        aligned += timedelta(days=1)
+    return aligned
+
+
 def clamp_expiry_to_cycle(now: datetime, expires_at: datetime, cycle_id: str) -> datetime:
     """Limit a card's expires_at to the cycle cut-off, only when sending before the cut-off.
 

@@ -284,19 +284,9 @@ header ยังมี `UQ_snaph_scope` กัน clone ซ้ำ และ `cap
 
 ---
 
-# 7. Retention (`src/retention_purge.py`, รายวัน 04:00)
-
-| ตาราง | anchor | เงื่อนไขลบ |
-|---|---|---|
-| `scan_load_log` | `finished_at` | เก่ากว่า cutoff |
-| `approval_log` | `received_at` | เก่ากว่า cutoff |
-| `approval_snapshot_header` + rows (ทุกตาราง snapshot) | `captured_at` | เก่ากว่า cutoff **และ** request จบ lifecycle: `status` เป็น REJECTED / EXPIRED หรือ (APPROVED และ `load_status = 'LOADED'`); การ์ด `SKIPPED_OLDER_CYCLE`/`SUPERSEDED`/`FAILED` ไม่ถูกลบ |
-
-cutoff = `RETENTION_DAYS` (default 365 วัน ขั้นต่ำ 30 วัน ต่ำกว่านี้ปฏิเสธ) ลบทีละ batch (default 5000) `--dry-run` นับอย่างเดียว
-`approval_status`, `ops.source_load_status`, `routing_rule_history` ไม่ถูกลบ
-
+# 7. Retention (`src/retention_snapshot_tables.py`, รายเดือน)
+ลบ (`DROP TABLE`) เฉพาะตาราง `dbo.NON_SAP_<yyyyMM>` / `dbo.SAP_<yyyyMM>` ที่ครบ 12 เดือนขึ้นไป ไม่ลบแถวใน `scan_load_log`, `approval_log` หรือ snapshot ตอนส่งการ์ด
 ---
-
 # 8. เลือกดู log ไหนเมื่ออยากรู้อะไร
 
 | อยากรู้ | ดูที่ | คอลัมน์หลัก |

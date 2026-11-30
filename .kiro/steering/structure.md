@@ -8,6 +8,7 @@ Approval_POC/
 ├─ sql/          DDL และ migration
 ├─ scripts/      เครื่องมือผู้ดูแล + helper ทดสอบ (ไฟล์ขึ้นต้น _ = helper ชั่วคราว/ตรวจสอบ)
 ├─ scheduler/    wrapper .ps1 + register_tasks.ps1 สำหรับ Windows Task Scheduler
+├─ legacy_callback/ ทางรับผล HTTP เดิม (เก็บไว้ใช้เมื่อจำเป็น ไม่อยู่ใน flow หลัก)
 ├─ run/          สคริปต์ช่วยรันมือ (.ps1, บางตัว legacy)
 ├─ tests/        regression ต่อ Azure SQL จริง (`_run_all.py` รันทั้งชุด)
 ├─ sandbox/      test ladder, สคริปต์ตรวจ WIDE/Excel/guard, mock callback
@@ -33,9 +34,9 @@ Approval_POC/
 |---|---|---|
 | ส่งการ์ด (วันที่ 25) | `send_monthly.py`, `send_card.py` | วนทุกบริษัท / ทำ 1 บริษัท: clone snapshot → export Excel → ยิง PA → บันทึก `PENDING` |
 | การ์ด | `card_builder.py`, `pa_client.py` | ปั้น Adaptive Card / ยิง Power Automate |
-| Callback | `callback_app.py`, `audit_store.py` | FastAPI รับ APPROVE/REJECT / idempotency + audit |
+| รับผลอนุมัติ (callback) | `callback_app.py`, `approval_list.py`, `audit_store.py` | อ่านผลจาก SharePoint List `ApprovalLog` แล้ว authz + stamp + audit / idempotency + audit |
 | State | `approval_store.py` | state machine ของ `approval_status` (conditional UPDATE) |
-| รายวัน | `expire_and_resend.py`, `retention_purge.py`, `sync_routing_from_sharepoint.py` | หมดอายุ+ส่งใหม่ / ล้างข้อมูลเก่า / List → `routing_rule` |
+| รายวัน | `expire_and_resend.py`, `sync_routing_from_sharepoint.py` | หมดอายุ+ส่งใหม่ / List → `routing_rule` |
 | สั่งมือ | `resubmit_card.py`, `manage_approver.py` | ส่งใหม่หลัง REJECT/EXPIRED / จัดการผู้อนุมัติ |
 | Source | `source_discovery.py`, `source_registration.py`, `config_store.py`, `target_systems.py` | หา/ลงทะเบียน source จากบริษัท + System, อ่าน config |
 | Snapshot | `snapshot_source.py`, `sharepoint_export.py` | clone `hr` ตอนส่งการ์ด / อัป Excel ขึ้น SharePoint |

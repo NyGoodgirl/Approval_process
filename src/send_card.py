@@ -26,6 +26,7 @@ sys.path.insert(0, str(_SRC))
 
 from _db import connect  # noqa: E402
 from approval_store import (  # noqa: E402
+    align_expiry_to_job,
     ApprovalStatusStore, CardExistsError, RaceLostError, clamp_expiry_to_cycle, cycle_cutoff,
 )
 from config_store import ConfigStore  # noqa: E402
@@ -43,6 +44,19 @@ _ICT = timezone(timedelta(hours=7))
 def _iso(dt: datetime) -> str:
     """ISO string ในเขตเวลาไทย (ICT) — ค่าเวลาที่เก็บ/ส่งการ์ดเป็นเวลาไทยทั้งหมด."""
     return dt.astimezone(_ICT).isoformat()
+
+
+# จัดเวลาหมดอายุให้ตรงรอบ job รายวัน (expire_and_resend) เพื่อให้ส่งใหม่ทุกวันจริง
+# EXPIRE_JOB_TIME ต้องตรงกับเวลาของ task ApprovalExpireResendDaily, ปิดได้ด้วย EXPIRY_ALIGN=0
+EXPIRE_JOB_TIME = os.environ.get("EXPIRE_JOB_TIME", "06:00").strip() or "06:00"
+ALIGN_MIN_HOURS = 12
+
+
+def _compute_expiry(now: datetime, expiry_hours: int, cycle_id: str) -> datetime:
+    raw = now + timedelta(hours=expiry_hours)
+    if expiry_hours >= ALIGN_MIN_HOURS and os.environ.get("EXPIRY_ALIGN", "1").strip() != "0":
+        raw = align_expiry_to_job(now, raw, EXPIRE_JOB_TIME, ALIGN_MIN_HOURS)
+    return clamp_expiry_to_cycle(now, raw, cycle_id)
 
 
 SHORT_EXPIRY_WARN = timedelta(hours=2)
@@ -85,6 +99,17 @@ def build_request_id(source_key: str, routing_value: str) -> str:
     return f"{source_key}:{routing_value}"
 
 
+def _purge_old_list_items(cycle_id: str, request_id: str, card_version: int) -> None:
+    """Delete the ApprovalLog items of older versions of this card (best effort)."""
+    try:
+        from approval_list import ApprovalListClient, graph_available
+        if not graph_available():
+            return
+        n = ApprovalListClient().purge(cycle_id=cycle_id, request_id=request_id,
+                                       below_version=card_version)
+        print(f"[list] ลบ item การ์ดใบเก่า {n} แถว (ก่อนส่ง v{card_version})")
+    except Exception as exc:  # noqa: BLE001 — ห้ามบล็อกการส่งการ์ด
+        print(f"[WARN] ลบ item ใบเก่าใน SharePoint ไม่สำเร็จ: {type(exc).__name__}", file=sys.stderr)
 def send_card(
     *, source_key: str, routing_value: str, cycle_id: str,
     request_id: Optional[str] = None, record_count: int = 0,
@@ -120,7 +145,7 @@ def send_card(
         now = datetime.now(_ICT)
         # การ์ดต้องถูกตัดสินก่อนเส้นตัดรายเดือน (00:00 วันที่ 1 เดือนถัดจาก cycle) เพราะ scan รันวันที่ 1
         # ส่งหลังเส้นตัด (resubmit มือ) ไม่ clamp ไม่งั้นการ์ดหมดอายุทันที
-        expires_dt = clamp_expiry_to_cycle(now, now + timedelta(hours=expiry_hours), cycle_id)
+        expires_dt = _compute_expiry(now, expiry_hours, cycle_id)
         expires_at = _iso(expires_dt)
         _warn_short_expiry(now, expires_dt, cycle_id)
 
@@ -192,6 +217,10 @@ def send_card(
                 recipients=[r],
             )))
 
+        # ส่งใหม่ (resend/resubmit): ลบ item ของการ์ดใบเก่าใน SharePoint list ก่อนส่งใบใหม่
+        # (ล้มก็ส่งต่อได้ item เก่าถูกปฏิเสธเป็น STALE_CARD อยู่แล้ว)
+        if not dry_run and card_version > 1:
+            _purge_old_list_items(cycle_id, request_id, card_version)
         # ยิง PA (ข้ามถ้า dry-run)
         http_status = None
         sent_to = []
@@ -303,13 +332,13 @@ def plan_send(*, source_key: str, routing_value: str, cycle_id: str,
         if (ctx.get("admin_upn") or "").strip():
             recipients.append({"role": "ADMIN", "upn": ctx["admin_upn"].strip()})
         now = datetime.now(_ICT)
-        expires_dt = clamp_expiry_to_cycle(now, now + timedelta(hours=expiry_hours), cycle_id)
+        expires_dt = _compute_expiry(now, expiry_hours, cycle_id)
         plan.update({"source_system": ctx["source_system"], "target_table": ctx["target_table"],
                      "recipients": recipients,
                      "expires_in_hours": expiry_hours,
                      "expires_at": _iso(expires_dt),
                      "expires_in_hours_effective": round((expires_dt - now).total_seconds() / 3600, 2),
-                     "clamped_to_cycle_cutoff": expires_dt < now + timedelta(hours=expiry_hours),
+                     "clamped_to_cycle_cutoff": expires_dt == cycle_cutoff(cycle_id),
                      "card_version": 1})
         _warn_short_expiry(now, expires_dt, cycle_id)
 

@@ -4,8 +4,8 @@
   เปิดค้าง (blocking) — ปิดด้วย Ctrl+C. ต้อง expose ออกเน็ตให้ Power Automate เข้าถึง
   (cloudflared/ngrok ชี้มาที่พอร์ตนี้) แล้วเอา public URL ไปใส่ใน PA flow.
 .EXAMPLE
-  .\run\callback.ps1
-  .\run\callback.ps1 -Port 9000
+  .\legacy_callback\callback.ps1
+  .\legacy_callback\callback.ps1 -Port 9000
 #>
 [CmdletBinding()]
 param(
@@ -14,9 +14,9 @@ param(
 )
 $ErrorActionPreference = "Stop"
 $ProjectRoot = Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path)
-$SrcDir = Join-Path $ProjectRoot "src"
+$SrcDir = Join-Path $ProjectRoot "legacy_callback"
 
 Write-Host "เปิด callback endpoint ที่ http://${ListenHost}:$Port  (Ctrl+C เพื่อปิด)"
 Write-Host "endpoint รับผล: POST /approval/callback  (Bearer = CALLBACK_TOKEN ใน .env)"
-& py -m uvicorn callback_app:app --app-dir $SrcDir --host $ListenHost --port $Port
+& py -m uvicorn callback_http_app:app --app-dir $SrcDir --host $ListenHost --port $Port
 exit $LASTEXITCODE

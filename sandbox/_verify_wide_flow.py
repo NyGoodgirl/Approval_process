@@ -212,20 +212,6 @@ def main() -> int:
                          f"OBJECT_ID('{MONTHLY}') AND type = 'PK'")
         check("monthly snapshot has its primary key", mpk == 1)
 
-        # 6c) retention: header + wide rows are purged without an FK error.
-        #     Confined to the test source by replacing the lifecycle test, so real snapshots stay.
-        import retention_purge as rp
-        cur.execute("UPDATE approval.approval_snapshot_header SET captured_at = "
-                    "DATEADD(DAY, -400, captured_at) WHERE source_key = ?", SK)
-        conn.commit()
-        rp._snapshot_lifecycle_predicate = lambda: f"h.source_key = N'{SK}'"
-        pres = rp._purge_snapshot(conn, days=365, batch_size=100, max_batches=0, dry_run=False)
-        print("  purge:", pres)
-        left_hdr = count(cur, "SELECT COUNT(*) FROM approval.approval_snapshot_header WHERE source_key=?", SK)
-        left_rows = count(cur, f"SELECT COUNT(*) FROM {SNAP} WHERE source_key = ?", SK)
-        check("purge removed test headers and wide rows", pres["deleted"] == 2 and left_hdr == 0
-              and left_rows == 0, f"(deleted={pres['deleted']} hdr={left_hdr} rows={left_rows})")
-
         # 7) closing a company: closed_from_cycle set -> the closure marks every ACTIVE row DELETED
         cur.execute("UPDATE approval.routing_rule SET closed_from_cycle = '2096-03' "
                     "WHERE source_key = ? AND routing_value = ?", SK, CO)

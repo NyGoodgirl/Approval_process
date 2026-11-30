@@ -1,4 +1,6 @@
-# Callback + ngrok tunnel — วิธีเปิดและทดสอบ
+# Callback + ngrok tunnel — วิธีเปิดและทดสอบ (LEGACY)
+
+> **เลิกใช้แล้ว: `callback_app.py` ไม่มี HTTP endpoint อีกต่อไป (เอกสารนี้ใช้ไม่ได้กับโค้ดปัจจุบัน)** ระบบรับผลอนุมัติผ่าน SharePoint List แทน (ไม่ต้องมี ngrok/tunnel และรองรับผู้อนุมัติต่าง tenant) ดู `docs/sharepoint_results_setup.md` เอกสารนี้เก็บไว้สำหรับช่วงเปลี่ยนผ่านเท่านั้น
 
 เอกสารนี้รวมทุกอย่างที่ต้องทำเพื่อให้ Power Automate (PA) ยิงผล approve/reject
 กลับมาเขียนลง DB ได้ — ผ่าน callback endpoint (`src/callback_app.py`) บนเครื่อง dev (mac) + ngrok static tunnel.

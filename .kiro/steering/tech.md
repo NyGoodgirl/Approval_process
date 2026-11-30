@@ -5,7 +5,7 @@
 |---|---|
 | ภาษา | Python 3 (venv ที่ `.venv`) |
 | ฐานข้อมูล | Azure SQL (`datatank_thai`) ผ่าน `pyodbc` + **ODBC Driver 18 for SQL Server** |
-| Callback API | FastAPI + uvicorn (`src/callback_app.py`) |
+| รับผลอนุมัติ | Power Automate เขียนลง SharePoint List `ApprovalLog` → `src/callback_app.py` อ่านด้วย Graph ทุก 30 นาที (ไม่มี HTTP endpoint) |
 | ส่งการ์ด | Power Automate (HTTP trigger) เรียกจาก `src/pa_client.py` |
 | SharePoint | Microsoft Graph app-only (`msal` + `requests`) เป็นทางหลัก; `Office365-REST-Python-Client` เป็นทางสำรอง |
 | Excel export | `openpyxl`, `pandas` |
@@ -38,7 +38,7 @@ py src/scan_unified.py --cycle YYYY-MM
 เทสต์ต่อ Azure SQL จริง ไม่ใช่ mock ตรวจ `.env` และ firewall ก่อนรัน
 
 ## Environment variables (`.env`, ห้าม commit)
-ดูรายการครบที่ `.env.example`: `AZURE_SQL_*`, `CALLBACK_TOKEN`, `POWER_AUTOMATE_FLOW_URL`,
+ดูรายการครบที่ `.env.example`: `AZURE_SQL_*`, `SP_RESULT_LIST`, `MAIL_SENDER`, `ADMIN_ALERT_EMAIL`, `POWER_AUTOMATE_FLOW_URL`,
 `SP_TENANT`, `SP_SITE_URL`, `SP_CLIENT_ID`, `SP_CLIENT_SECRET`, `SP_DOC_LIBRARY`, `SP_ROOT_FOLDER`,
 ตัวเลือก (ตรวจจากโค้ด):
 
@@ -48,8 +48,6 @@ py src/scan_unified.py --cycle YYYY-MM
 | `SNAPSHOT_SCHEMA` | `dbo` (schema ของ `NON_SAP_<yyyyMM>` / `SAP_<yyyyMM>`) |
 | `AZURE_SQL_DRIVER` | ว่าง = เลือก Driver 18 → 17 → `SQL Server` ให้เอง |
 | `AZURE_SQL_TRUST_CERT` | `yes` ข้ามการ verify cert (SQL Server ภายในองค์กร) |
-| `CALLBACK_TOKEN` | ว่าง = ปฏิเสธทุก request (503) เว้นแต่ `CALLBACK_ALLOW_NO_AUTH=1` (dev เท่านั้น) |
-| `CALLBACK_ALLOW_UPN_FALLBACK` | `1` = เทียบสิทธิ์ด้วย UPN แทน object id (POC เท่านั้น) |
 | `SYNC_ALLOWED_DOMAINS`, `SYNC_ENTRA_LOOKUP`, `SYNC_DEFAULT_TARGET_TABLE`, `SP_APPROVER_LIST` | ตัวเลือกของ sync List → `routing_rule` |
 | `SP_EXPORT_ENABLED` | `0` ปิด export Excel |
 | `EXPORT_HIDE_COLUMNS` | override รายการคอลัมน์ที่ซ่อนใน Excel |

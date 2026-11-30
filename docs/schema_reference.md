@@ -135,7 +135,7 @@ escalate (ส่งการ์ดเฉพาะ admin ที่ `card_version+
 | `responder_role` | `OWNER` / `ADMIN` ของ event นี้ |
 | `acted_on_behalf_of` | ถ้า ADMIN กด = UPN ของ owner ที่ถูกกดแทน (NULL ถ้า owner กดเอง) |
 
-Index: `IX_log_cycle_request (cycle_id, request_id)`, `IX_log_received_at (received_at)` (anchor ของ retention, `sql/retention.sql`)
+Index: `IX_log_cycle_request (cycle_id, request_id)`, `IX_log_received_at (received_at)`
 
 กติกา idempotency (`audit_store.claim`):
 - event ใหม่ -> INSERT เป็น `PROCESSING`
@@ -143,7 +143,7 @@ Index: `IX_log_cycle_request (cycle_id, request_id)`, `IX_log_received_at (recei
 - event เดิมที่เป็น `PROCESSING` -> ซ้ำ (ได้ `DUPLICATE_IGNORED`) ยกเว้น `PROCESSING` ที่ค้างเกิน 300 วินาที retry รับช่วงต่อได้ (เพิ่ม `retry_count`)
 - event เดิมที่เป็น `COMPLETED` / `IGNORED` -> `DUPLICATE_IGNORED`
 
-ผลลัพธ์ของ callback (`POST /approval/callback`) กับ `processing_status`
+ผลลัพธ์ของการรับผลอนุมัติ (`src/callback_app.py`) กับ `processing_status`
 
 | ผลลัพธ์ | เหตุผล | `processing_status` ที่บันทึก |
 |---|---|---|
@@ -431,14 +431,9 @@ exit code: 0 ปกติ, 1 มี merge/closure/snapshot fail, 2 snapshot ถ�
 5. copy `is_active=1` -> `__tmp` -> ADD PK -> swap -> log `SNAPSHOT` (ตรวจ count ตรงกับ target)
 exit code: 0 OK/SKIPPED/NOT_APPLICABLE, 2 BLOCKED, 1 FAILED (FAILED ชนะ BLOCKED)
 
-## Retention (`src/retention_purge.py`, รายวัน 04:00)
-เก็บ 365 วัน (`RETENTION_DAYS`/`--days`, ขั้นต่ำ 30 มิฉะนั้นปฏิเสธ)
-- `scan_load_log` (anchor `finished_at`) และ `approval_log` (anchor `received_at`) ลบเป็น batch
-- `approval_snapshot_header` + rows (`approval_snapshot_non_sap`, `approval_snapshot_sap`, `approval_snapshot` legacy) ลบตามอายุ `captured_at` **และ** เฉพาะการ์ดที่จบ lifecycle: `status IN ('REJECTED','EXPIRED')` หรือ `APPROVED` + `load_status='LOADED'`
-- ไม่ลบ `approval_status`, ตารางปลายทาง, snapshot รายเดือน
-
+## Retention (`src/retention_snapshot_tables.py`, รายเดือน)
+`DROP TABLE` เฉพาะ `dbo.NON_SAP_<yyyyMM>` / `dbo.SAP_<yyyyMM>` ที่ครบ 12 เดือนขึ้นไป (`--months`, ขั้นต่ำ 12) ไม่ลบแถวจากตาราง log/snapshot อื่น
 ---
-
 # ตารางที่ถอดแล้ว / legacy
 
 ## 12. Legacy: โครง CANONICAL 7 คอลัมน์ (CANONICAL, only used by old tests)
@@ -447,7 +442,7 @@ exit code: 0 OK/SKIPPED/NOT_APPLICABLE, 2 BLOCKED, 1 FAILED (FAILED ชนะ BL
 | ตาราง | หมายเหตุ |
 |---|---|
 | `dbo.non_sap_target_old7`, `dbo.sap_target_old7` | ตารางรวมแบบเดิม: key + `record_name`, `record_status`, `effective_date`, `attributes_json` + คอลัมน์ควบคุมเดียวกับ WIDE (ชื่อกำหนดใน `src/target_systems.py`; DDL `sql/non_sap_target.sql`, `sql/sap_target.sql`) |
-| `approval.approval_snapshot` | ภาพตอนส่งการ์ดแบบ 7 คอลัมน์ ผูก header เดียวกัน (`sql/approval_snapshot.sql`, UNIQUE `UQ_snap_bk`, index `IX_snap_pick`) retention ยังลบแถวนี้ |
+| `approval.approval_snapshot` | ภาพตอนส่งการ์ดแบบ 7 คอลัมน์ ผูก header เดียวกัน (`sql/approval_snapshot.sql`, UNIQUE `UQ_snap_bk`, index `IX_snap_pick`) |
 | `dbo.ods_hr_position`, `dbo.ods_source_b`, `dbo.ods_source_c` | ตาราง ODS จำลอง (`sql/ods_sources.sql`) |
 | `dbo.hr_position`, `dbo.hr_position_target` | source/target จำลองของ HR (`scan_load.py`, `snapshot.py`; ไม่ schedule แล้ว) |
 | `approval.target_field_map` | map คอลัมน์ (สร้างโดย `schema.sql` ไม่มีโค้ด flow ใช้) |

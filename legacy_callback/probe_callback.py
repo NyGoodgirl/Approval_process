@@ -3,13 +3,13 @@
 ใช้ไต่ "test ladder" จาก A ในเครื่อง -> B จริง ทีละชั้น โดยเปลี่ยนแค่ --url:
 
   ชั้น 0 (localhost):
-    python3 sandbox/probe_callback.py --url http://localhost:8080/approval/callback
+    python3 legacy_callback/probe_callback.py --url http://localhost:8080/approval/callback
 
   ชั้น 1 (A expose ออกเน็ต — ทดสอบจาก public URL):
-    python3 sandbox/probe_callback.py --url https://<tunnel-host>/approval/callback
+    python3 legacy_callback/probe_callback.py --url https://<tunnel-host>/approval/callback
 
   ชั้น 2 (เอา curl ที่พิมพ์ออกมา ไปวางใน Flow B ฝั่ง SCG เป็น action HTTP):
-    python3 sandbox/probe_callback.py --url https://<tunnel-host>/approval/callback --print-curl
+    python3 legacy_callback/probe_callback.py --url https://<tunnel-host>/approval/callback --print-curl
 
 เทียบกับ simulate_scg_approve.py: ตัวนั้นจำลอง "สร้างการ์ด + กดปุ่ม" ครบ flow ในเครื่อง.
 ตัวนี้เบากว่า — โฟกัส "รอยต่อ network + auth" ของ endpoint ปลายทาง (ชั้น 1/2) และ

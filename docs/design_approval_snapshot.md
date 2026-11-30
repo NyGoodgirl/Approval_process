@@ -225,15 +225,9 @@ CLI สำหรับ debug: `py src/snapshot_source.py --source-key SAP_0250 -
 
 ---
 
-## 9. Retention (`src/retention_purge.py`)
-
-- snapshot ใช้กติกา **by-lifecycle** (ต่างจาก `scan_load_log` / `approval_log` ที่ลบตามเวลาล้วน)
-- ลบ header ที่ `captured_at` เก่ากว่า cutoff (default 365 วัน ขั้นต่ำ 30 วัน) **และ** request ของมันจบ lifecycle แล้ว คือ `approval_status.status` เป็น `REJECTED` / `EXPIRED` หรือ (`APPROVED` และ `load_status = 'LOADED'`)
-- ไม่ลบภาพของการ์ด PENDING หรือ APPROVED ที่ยังไม่ LOADED (merge ยังต้องใช้) การ์ดที่ `load_status` เป็น `FAILED`, `SKIPPED_EMPTY_SOURCE`, `SUPERSEDED`, `SKIPPED_OLDER_CYCLE` ไม่เข้าเกณฑ์ลบ
-- ลบเป็นก้อนต่อ header: rows (ทั้ง `approval_snapshot` และตาราง WIDE ที่มีอยู่) ก่อน แล้วค่อยลบ header (ตาม FK)
-
+## 9. Retention
+ภาพตอนส่งการ์ด (`approval_snapshot_header` และแถวลูก) **ไม่ถูกลบอัตโนมัติ** retention ตัวเดิมที่ลบภาพตาม lifecycle ถูกเลิกใช้แล้ว (retention ปัจจุบันลบเฉพาะตาราง snapshot รายเดือน ดู `docs/design_retention.md`)
 ---
-
 ## 10. Legacy: snapshot 7 คอลัมน์ (CANONICAL)
 
 `approval.approval_snapshot` (คอลัมน์ `business_key`, `record_name`, `record_status`, `effective_date`, `attributes_json`, `source_as_of`) ใช้กับ source ที่ `source_registry.layout = 'CANONICAL'` เท่านั้น
@@ -253,5 +247,4 @@ CLI สำหรับ debug: `py src/snapshot_source.py --source-key SAP_0250 -
 | `src/sharepoint_export.py` | export Excel จาก snapshot |
 | `src/unified_load.py` | `merge_one` อ่าน snapshot ของ `card_version` ที่ APPROVED |
 | `src/scan_unified.py` | ส่ง `card_version` และ `source_system` ของการ์ดที่ APPROVED เข้า `merge_one` |
-| `src/retention_purge.py` | ลบภาพที่จบ lifecycle |
 | `sandbox/_verify_wide_flow.py` | ตรวจ flow WIDE ครบ (clone → merge → เปลี่ยน/ลบ → snapshot รายเดือน) |
